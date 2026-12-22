@@ -51,7 +51,7 @@ object AppSettings {
     const val API_MODE_REST = "rest"
 
     const val DEFAULT_LK21_BASE_URL = "https://lk21.de"
-    const val DEFAULT_SERIES_BASE_URL = "https://tv1.nontondrama.vip"
+    const val DEFAULT_SERIES_BASE_URL = "https://drama.mu"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

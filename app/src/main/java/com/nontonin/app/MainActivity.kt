@@ -569,7 +569,7 @@ class MainActivity : Activity() {
         Lk21Client.init(this)
         PosterLoader.init(this)
         DohNetwork.prefetchHosts(
-            listOf("lk21.de", "tv13.lk21official.cc", "tv1.nontondrama.vip", "api.themoviedb.org", "image.tmdb.org")
+            listOf("lk21.de", "tv14.lk21official.cc", "drama.mu", "tv.nontondrama.vip", "tv1.nontondrama.vip", "nontonin.sera.ai.id", "api.themoviedb.org", "image.tmdb.org")
         )
         TrailerStreamResolver.warmUp(this)
         UiStyle.applySystemBarStyle(this)

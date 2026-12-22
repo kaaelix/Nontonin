@@ -23,10 +23,13 @@ object DesktopCoreBridge {
             DesktopVerifyStore.getCookieForUrl(rawUrl)
         }
         NontoninPlatform.connectionOpener = { rawUrl ->
-            URI(rawUrl).toURL().openConnection() as HttpURLConnection
+            DesktopDohNetwork.openConnection(rawUrl)
         }
-        NontoninPlatform.onClearNetworkCache = {}
-        NontoninPlatform.onInvalidateHost = {}
+        NontoninPlatform.onClearNetworkCache = { DesktopDohNetwork.clearCache() }
+        NontoninPlatform.onInvalidateHost = { host -> DesktopDohNetwork.invalidate(host) }
+        DesktopDohNetwork.prefetchHosts(
+            listOf("lk21.de", "drama.mu", "tv.nontondrama.vip", "tv1.nontondrama.vip", "nontonin.sera.ai.id", "v21.animasu.dog")
+        )
 
         Lk21Client.configure(
             nextMode = Lk21Client.API_MODE_DIRECT,

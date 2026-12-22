@@ -17,7 +17,7 @@ import java.util.zip.GZIPInputStream
 
 object Lk21Client {
     @Volatile
-    var BASE_URL = "https://tv13.lk21official.cc"
+    var BASE_URL = "https://lk21.de"
     @Volatile
     var SERIES_BASE_URL = "https://tv1.nontondrama.vip"
     private const val DEFAULT_SEARCH_URL = "https://gudangvape.com/"
@@ -29,15 +29,18 @@ object Lk21Client {
 
     private val FALLBACK_MIRRORS = listOf(
         "https://lk21.de",
-        "https://tv13.lk21official.cc",
         "https://tv.lk21official.dev"
     )
+    private val STALE_LK21_HOST_RE = Regex("""^https?://tv\d*\.lk21official\.cc(?=/|$)""", RegexOption.IGNORE_CASE)
+    private val STALE_DRAMA_HOST_RE = Regex("""^https?://tv\d*\.nontondrama\.vip(?=/|$)""", RegexOption.IGNORE_CASE)
+    @Volatile private var resolvedSeriesOrigin: String? = null
+    @Volatile private var seriesResolvedAt: Long = 0L
 
     const val API_MODE_DIRECT = "direct"
     const val API_MODE_WORKER = "worker"
     const val API_MODE_REST = "rest"
     const val DEFAULT_LK21_BASE_URL = "https://lk21.de"
-    const val DEFAULT_SERIES_BASE_URL = "https://tv1.nontondrama.vip"
+    const val DEFAULT_SERIES_BASE_URL = "https://drama.mu"
 
     @Volatile
     private var apiMode: String = API_MODE_DIRECT
@@ -120,6 +123,7 @@ object Lk21Client {
         apiBridgeToken = nextToken
         if (changed) {
             resolvedMirrorOrigin = null
+            resolvedSeriesOrigin = null
             mirrorResolvedAt = 0L
             searchConfig = null
             cache.clear()
@@ -178,6 +182,55 @@ object Lk21Client {
             }
         }
         return BASE_URL
+    }
+
+    private fun resolveSeriesOrigin(): String {
+        val now = System.currentTimeMillis()
+        val cached = resolvedSeriesOrigin
+        if (!cached.isNullOrBlank() && now - seriesResolvedAt < 20 * 60_000L) {
+            return cached
+        }
+        val candidates = listOf(configuredSeriesUrl, DEFAULT_SERIES_BASE_URL, "https://tv.nontondrama.vip", "https://tv1.nontondrama.vip").distinct()
+        for (candidate in candidates) {
+            var current = candidate.trimEnd('/') + "/"
+            for (hop in 0 until 5) {
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = NontoninPlatform.connectionOpener(current).apply {
+                        instanceFollowRedirects = false
+                        requestMethod = "HEAD"
+                        connectTimeout = 5_000
+                        readTimeout = 6_000
+                        setRequestProperty("User-Agent", UA)
+                    }
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location")
+                        if (!loc.isNullOrBlank()) {
+                            current = resolveUrl(current, loc)
+                            continue
+                        }
+                        break
+                    } else if (code in 200..299) {
+                        val uri = URI(current)
+                        if (uri.scheme != null && uri.host != null) {
+                            val origin = "${uri.scheme}://${uri.host}"
+                            SERIES_BASE_URL = origin
+                            resolvedSeriesOrigin = origin
+                            seriesResolvedAt = now
+                            return origin
+                        }
+                        break
+                    }
+                    break
+                } catch (_: Exception) {
+                    break
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+        }
+        return SERIES_BASE_URL
     }
 
     fun testConnection(): Pair<Boolean, String> {
@@ -583,7 +636,7 @@ object Lk21Client {
             val list = fetchRestList(if (restPath.contains("?")) "$restPath&page=$p" else "$restPath?page=$p", isSeriesDefault = seriesMode)
             if (list.isNotEmpty()) { putCached(key, list, CATALOG_TTL_MS); return list }
         }
-        val origin = if (seriesMode) SERIES_BASE_URL else resolveMirrorOrigin()
+        val origin = if (seriesMode) resolveSeriesOrigin() else resolveMirrorOrigin()
         val base = resolveUrl(origin, normPath)
         val url = if (p == 1) base else "${base.trimEnd('/')}/page/$p"
         return fetchCatalog(key, url)
@@ -696,7 +749,23 @@ object Lk21Client {
             if (d != null) { putCached(key, d, DETAIL_TTL_MS); return d }
         }
 
-        var (html, finalUrl) = httpGet(rawUrl) ?: return null
+        var targetDetailUrl = rawUrl
+        if (STALE_LK21_HOST_RE.containsMatchIn(targetDetailUrl)) {
+            val activeOrigin = resolveMirrorOrigin().trimEnd('/')
+            if (activeOrigin.startsWith("http") && !targetDetailUrl.startsWith(activeOrigin, ignoreCase = true)) {
+                val rewritten = targetDetailUrl.replaceFirst(STALE_LK21_HOST_RE, activeOrigin)
+                NontoninPlatform.logW("Lk21Client", "Rewrite stale mirror: $targetDetailUrl -> $rewritten")
+                targetDetailUrl = rewritten
+            }
+        } else if (STALE_DRAMA_HOST_RE.containsMatchIn(targetDetailUrl)) {
+            val activeSeries = resolveSeriesOrigin().trimEnd('/')
+            if (activeSeries.startsWith("http") && !targetDetailUrl.startsWith(activeSeries, ignoreCase = true)) {
+                val rewritten = targetDetailUrl.replaceFirst(STALE_DRAMA_HOST_RE, activeSeries)
+                NontoninPlatform.logW("Lk21Client", "Rewrite stale drama mirror: $targetDetailUrl -> $rewritten")
+                targetDetailUrl = rewritten
+            }
+        }
+        var (html, finalUrl) = httpGet(targetDetailUrl) ?: return null
         val pageTitle = TITLE_TAG_RE.find(html)?.groupValues?.get(1)?.let(::cleanText) ?: ""
         if (pageTitle.contains("mengalihkan ke nontondrama", ignoreCase = true) || html.contains("id=\"openNow\"")) {
             val nextHref = REDIRECT_OPEN_RE.find(html)?.groupValues?.get(1)
@@ -1332,6 +1401,7 @@ object Lk21Client {
                         continue
                     }
                     if (code == 403 || code == 503) {
+                        val cfMitigated = conn.getHeaderField("cf-mitigated").orEmpty()
                         val errBody = try {
                             val es = conn.errorStream
                             if (es != null) {
@@ -1339,22 +1409,29 @@ object Lk21Client {
                                 BufferedReader(InputStreamReader(st, Charsets.UTF_8)).use { it.readText() }
                             } else ""
                         } catch (_: Throwable) { "" }
-                        if (errBody.contains("Just a moment", true) ||
+                        val isCf = cfMitigated.equals("challenge", ignoreCase = true) ||
+                            errBody.contains("Just a moment", true) ||
                             errBody.contains("challenges.cloudflare.com", true) ||
                             errBody.contains("cf-challenge", true) ||
                             errBody.contains("Attention Required", true) ||
                             errBody.contains("Sorry, you have been blocked", true) ||
                             errBody.contains("cf-error-details", true)
-                        ) {
+                        if (isCf) {
+                            NontoninPlatform.logW("Lk21Client", "CF challenge HTTP $code cf=$cfMitigated url=$current")
                             lastBlockedUrl = current
                             return null
                         }
+                        NontoninPlatform.logW("Lk21Client", "HTTP $code url=$current errLen=${errBody.length}")
                     }
                     if (code == 502 || code == 503 || code == 504) {
+                        NontoninPlatform.logW("Lk21Client", "Retryable HTTP $code url=$current")
                         retryable = true
                         break
                     }
-                    if (code !in 200..299) return null
+                    if (code !in 200..299) {
+                        NontoninPlatform.logW("Lk21Client", "HTTP $code url=$current")
+                        return null
+                    }
                     val rawStream = conn.inputStream
                     val stream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
                         GZIPInputStream(rawStream)
@@ -1363,11 +1440,13 @@ object Lk21Client {
                     }
                     val text = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
                     if (text.contains("<title>Just a moment", true) && text.contains("cloudflare", true)) {
+                        NontoninPlatform.logW("Lk21Client", "CF challenge body HTTP $code url=$current")
                         lastBlockedUrl = current
                         return null
                     }
                     return text to current
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    NontoninPlatform.logW("Lk21Client", "httpGet error url=$current: ${e.javaClass.simpleName}: ${e.message}")
                     retryable = true
                     try { NontoninPlatform.onInvalidateHost(URL(current).host) } catch (_: Throwable) {}
                     break
