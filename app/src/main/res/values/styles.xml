@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="NontoninTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF08080A</item>
+        <item name="android:colorBackground">#FF08080A</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+
+    <style name="NontoninPlayerTheme" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">#FF000000</item>
+        <item name="android:colorBackground">#FF000000</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+</resources>

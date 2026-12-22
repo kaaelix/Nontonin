@@ -1,0 +1,38 @@
+# Build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+core/build/
+desktop/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.deb
+*.msi
+*.dmg
+*.exe
+
+# Local machine config
+local.properties
+.wrangler/
+cloudflare-tmdb-proxy/
+
+# Signing keys
+*.jks
+*.keystore
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS, design & private artifacts
+.DS_Store
+Thumbs.db
+design/
+*.figcraft
+Screenshot_*.jpg
+Screenshot_*.png
+*.log
