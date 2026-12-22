@@ -498,8 +498,9 @@ class NetflixDetailDialog(
             detailTrailerKey = ytKey
             heroBg.animate().cancel()
             heroBg.animate().alpha(0.28f).setDuration(300L).start()
+            val hint = tmdbMeta?.let { m -> if (m.tmdbId > 0) "tmdb=${if (item.isSeries) "tv" else "movie"}:${m.tmdbId}" else null }
             Lk21Client.executor.execute {
-                val src = TrailerStreamResolver.resolveFastPlayback(activity, ytKey)
+                val src = TrailerStreamResolver.resolveFastPlayback(activity, ytKey, hint)
                 handler.post {
                     if (!dialog.isShowing || activity.isFinishing || activity.isDestroyed || detailTrailerKey != ytKey) return@post
                     if (src == null) {

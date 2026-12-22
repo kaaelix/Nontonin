@@ -312,13 +312,13 @@ object TrailerStreamResolver {
      *   1. Cached local MP4 file (0ms)
      *   2. Direct faststart MP4 stream URL via omdown.site (~1.3-2.0s resolve, starts playing at byte ~142KB!)
      */
-    fun resolveFastPlayback(context: Context, youtubeKey: String): PlaybackSource? {
+    fun resolveFastPlayback(context: Context, youtubeKey: String, sourceHint: String? = null): PlaybackSource? {
         val key = youtubeKey.trim()
         if (key.isBlank()) return null
         getCachedLocalFile(context, key)?.let { return PlaybackSource(localPath = it.absolutePath) }
         // #1 PRIMARY (175-910ms, HTTP 206 H.264 + audio/mp4, zero remux stall, zero bot check!): SnapAny
         if (!SnapAnyTrailerClient.isCoolingDown()) {
-            val pair = SnapAnyTrailerClient.extract(key)
+            val pair = SnapAnyTrailerClient.extract(key, sourceHint)
             if (pair != null) {
                 return PlaybackSource(remoteUrl = pair.videoUrl, audioUrl = pair.audioUrl)
             }

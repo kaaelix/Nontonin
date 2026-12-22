@@ -69,13 +69,14 @@ object SnapAnyTrailerClient {
      * Fires a zero-byte background pre-warm (`?warm=1`) so the next hero slides hit R2 warm (~130ms)
      * instead of cold omdown (~5s) when the user swipes or auto-slides.
      */
-    fun prewarmEdge(youtubeKey: String) {
+    fun prewarmEdge(youtubeKey: String, sourceHint: String? = null) {
         val key = youtubeKey.trim()
         if (!YT_KEY_RE.matches(key) || isCoolingDown()) return
         if (!warmedEdgeKeys.add(key)) return
+        val hintQs = sourceHint?.trim()?.takeIf { it.isNotBlank() }?.let { "&$it" }.orEmpty()
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL("$WORKER_TRAILER_MP4_BASE$key.mp4?warm=1").openConnection() as HttpURLConnection).apply {
+            conn = (URL("$WORKER_TRAILER_MP4_BASE$key.mp4?warm=1$hintQs").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 2_500
                 readTimeout = 3_000
@@ -91,7 +92,7 @@ object SnapAnyTrailerClient {
         }
     }
 
-    fun extract(youtubeKey: String): StreamPair? {
+    fun extract(youtubeKey: String, sourceHint: String? = null): StreamPair? {
         val key = youtubeKey.trim()
         if (key.isBlank() || isCoolingDown()) return null
         val now = System.currentTimeMillis()
@@ -100,13 +101,14 @@ object SnapAnyTrailerClient {
         if (failedUntil > now) return null
         // Verify via `/trailer?v=` first (~120ms): instant R2 HIT/MISS confirmation & fast-fail on 403/502
         // so MediaPlayer never hangs 38s on a blocked or unreachable edge trailer URL.
-        return extractViaWorker(key, now)
+        return extractViaWorker(key, now, sourceHint)
     }
 
-    private fun extractViaWorker(key: String, startMs: Long): StreamPair? {
+    private fun extractViaWorker(key: String, startMs: Long, sourceHint: String? = null): StreamPair? {
+        val hintQs = sourceHint?.trim()?.takeIf { it.isNotBlank() }?.let { "&$it" }.orEmpty()
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL("$WORKER_TRAILER_URL$key").openConnection() as HttpURLConnection).apply {
+            conn = (URL("$WORKER_TRAILER_URL$key$hintQs").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 4_000
                 readTimeout = 6_500

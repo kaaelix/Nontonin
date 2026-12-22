@@ -3173,7 +3173,8 @@ class MainActivity : Activity() {
                     if (meta.backdropUrl.isNotBlank()) PosterLoader.preloadBackdrop(meta.backdropUrl)
                     if (meta.logoUrl.isNotBlank()) PosterLoader.preloadLogo(meta.logoUrl)
                     if (warmTrailers && meta.youtubeKey.isNotBlank()) {
-                        SnapAnyTrailerClient.prewarmEdge(meta.youtubeKey)
+                        val hint = if (meta.tmdbId > 0) "tmdb=${if (next.isSeries) "tv" else "movie"}:${meta.tmdbId}" else null
+                        SnapAnyTrailerClient.prewarmEdge(meta.youtubeKey, hint)
                     }
                 }
             }
@@ -4297,8 +4298,9 @@ class MainActivity : Activity() {
                     inlineSpotBadgeRef = trailerBadge
                     trailerBadge.text = "● TRAILER"
                     trailerBadge.setTextColor(Color.parseColor("#FF6B72"))
+                    val hint = if (meta.tmdbId > 0) "tmdb=${if (item.isSeries) "tv" else "movie"}:${meta.tmdbId}" else null
                     Lk21Client.executor.execute {
-                        val src = TrailerStreamResolver.resolveFastPlayback(this, ytKey)
+                        val src = TrailerStreamResolver.resolveFastPlayback(this, ytKey, hint)
                         if (src == null) {
                             handler.post { if (inlineSpotKey == item.link) stopInlineSpotlightVideo() }
                             return@execute
