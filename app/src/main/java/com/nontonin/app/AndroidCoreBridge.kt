@@ -22,6 +22,7 @@ fun Lk21Client.init(context: Context) {
     NontoninPlatform.connectionOpener = { rawUrl -> DohNetwork.openConnection(rawUrl) }
     NontoninPlatform.onClearNetworkCache = { DohNetwork.clearCache() }
     NontoninPlatform.onInvalidateHost = { host -> DohNetwork.invalidate(host) }
+    AniListClient.proxyBaseUrl = AppSettings.DEFAULT_TMDB_PROXY_BASE.removeSuffix("/3").trimEnd('/')
 
     configure(
         nextMode = AppSettings.apiMode(context),

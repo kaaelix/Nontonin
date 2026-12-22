@@ -444,8 +444,11 @@ object AnimasuClient {
         val seen = HashSet<String>()
 
         fun addMirror(rawSrc: String, rawLabel: String) {
-            val absSrc = MirrorSupport.normalizeEmbedUrl(rawSrc, pageUrl)
+            var absSrc = MirrorSupport.normalizeEmbedUrl(rawSrc, pageUrl)
             if (absSrc.isBlank()) return
+            // Rewrite dead short.icu (NXDOMAIN) to live abysscdn.com/?v=<slug>
+            val shortM = Regex("""^https?://(?:www\.)?short\.icu/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE).find(absSrc)
+            if (shortM != null) absSrc = "https://abysscdn.com/?v=${shortM.groupValues[1]}"
             val low = absSrc.lowercase()
             if (!low.startsWith("http://") && !low.startsWith("https://")) return
             if (low.contains("youtube.com") || low.contains("facebook.com") || low.contains("cbox.ws") || low.contains("googletagmanager")) return

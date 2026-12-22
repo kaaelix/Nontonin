@@ -1330,10 +1330,12 @@ object Lk21Client {
         }
 
         // HYDRAX / AbyssPlayer (abyssplayer.com / abyss.to / abysscdn.com / short.icu):
-        // Extracts R2 direct/multi-part MP4 streams + subtitles via player-v5 protocol (no WebView).
+        // Rewrite dead short.icu (NXDOMAIN) to live abysscdn.com/?v=<slug> before resolving.
         if (HydraxExtractor.isHydraxUrl(unwrapped) || HydraxExtractor.isHydraxUrl(trimmed)) {
+            val shortM = Regex("""^https?://(?:www\.)?short\.icu/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE).find(unwrapped)
+            val hydraxTarget = if (shortM != null) "https://abysscdn.com/?v=${shortM.groupValues[1]}" else unwrapped
             val effRef = if (unwrapped != trimmed) "https://videonode.de/" else referer.ifBlank { "https://videonode.de/" }
-            val extracted = HydraxExtractor.resolve(unwrapped, effRef) { u, r, hdrs ->
+            val extracted = HydraxExtractor.resolve(hydraxTarget, effRef) { u, r, hdrs ->
                 httpGet(u, referer = r, extraHeaders = hdrs)
             }
             if (extracted != null) {

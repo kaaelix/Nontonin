@@ -336,7 +336,6 @@ object TvChannelsHelper {
                     if (rec.isSeries) TvContract.WatchNextPrograms.TYPE_TV_SERIES
                     else TvContract.WatchNextPrograms.TYPE_MOVIE
                 )
-                put(TvContract.WatchNextPrograms.COLUMN_BROWSABLE, 1)
                 put(TvContract.WatchNextPrograms.COLUMN_SEARCHABLE, 1)
                 put(TvContract.WatchNextPrograms.COLUMN_TITLE, rec.title)
                 put(TvContract.WatchNextPrograms.COLUMN_SHORT_DESCRIPTION, desc)
