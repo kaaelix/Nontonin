@@ -48,6 +48,10 @@ class DiscordRpcTest {
             "mp:external/xyz/https/img.example.com/a.jpg",
             DiscordPresenceClient.parseKizzyAssetId("""{"id":"mp:external/xyz/https/img.example.com/a.jpg"}""")
         )
+        assertEquals(
+            null,
+            DiscordPresenceClient.parseKizzyAssetId("""{"id":"mp:attachments/9292992/299292/test.png"}""")
+        )
 
         val seriesRaw = DiscordPresenceClient.buildPresencePayloadJson(
             title = "Breaking Bad",

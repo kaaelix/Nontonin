@@ -2000,8 +2000,8 @@ class PlayerActivity : Activity() {
                     isSeries -> "Series"
                     else -> "Movie"
                 }
-                val rpcPoster = mediaThumb.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                    ?: TmdbClient.getCached(this, rpcTitle, null, isSeries)?.backdropUrl?.takeIf { it.isNotBlank() }
+                val tmdbImg = TmdbClient.getCached(this, rpcTitle, null, isSeries)?.backdropUrl?.takeIf { it.isNotBlank() }
+                val rawThumb = mediaThumb.takeIf { it.startsWith("http://") || it.startsWith("https://") }
                 DiscordPresenceClient.updateWatching(
                     context = this,
                     title = rpcTitle,
@@ -2009,8 +2009,9 @@ class PlayerActivity : Activity() {
                     playing = playing,
                     positionMs = timeMs,
                     durationMs = durMs,
-                    posterUrl = rpcPoster,
-                    stateLabel = rpcStateLabel
+                    posterUrl = tmdbImg ?: rawThumb,
+                    stateLabel = rpcStateLabel,
+                    fallbackPosterUrl = if (tmdbImg != null) rawThumb else null
                 )
             }
             return
@@ -2144,8 +2145,8 @@ class PlayerActivity : Activity() {
                     isSeries -> "Series"
                     else -> "Movie"
                 }
-                val rpcPoster = mediaThumb.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                    ?: TmdbClient.getCached(this, rpcTitle, null, isSeries)?.backdropUrl?.takeIf { it.isNotBlank() }
+                val tmdbImg = TmdbClient.getCached(this, rpcTitle, null, isSeries)?.backdropUrl?.takeIf { it.isNotBlank() }
+                val rawThumb = mediaThumb.takeIf { it.startsWith("http://") || it.startsWith("https://") }
                 DiscordPresenceClient.updateWatching(
                     context = this,
                     title = rpcTitle,
@@ -2153,8 +2154,9 @@ class PlayerActivity : Activity() {
                     playing = playing,
                     positionMs = timeMs,
                     durationMs = durMs,
-                    posterUrl = rpcPoster,
-                    stateLabel = rpcStateLabel
+                    posterUrl = tmdbImg ?: rawThumb,
+                    stateLabel = rpcStateLabel,
+                    fallbackPosterUrl = if (tmdbImg != null) rawThumb else null
                 )
             }
         }

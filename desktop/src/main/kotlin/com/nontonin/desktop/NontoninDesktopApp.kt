@@ -405,7 +405,9 @@ fun NontoninDesktopApp(
                 )
                 historyVersion++
                 DesktopDiscordRpc.updateWatching(
-                    title = if (targetEp != null) "${item.title} · Ep ${targetEp.number}" else item.title
+                    title = if (targetEp != null) "${item.title} · Ep ${targetEp.number}" else item.title,
+                    posterUrl = item.backdropUrl.ifBlank { item.posterUrl },
+                    fallbackPosterUrl = item.posterUrl
                 )
                 activePlayback = ActivePlayback(
                     item = item,

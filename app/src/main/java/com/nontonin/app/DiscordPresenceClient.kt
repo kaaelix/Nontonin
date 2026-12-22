@@ -56,47 +56,71 @@ object DiscordPresenceClient {
         if (jsonStr.isNullOrBlank()) return null
         return try {
             val id = JSONObject(jsonStr).optString("id", "").trim()
-            if (id.startsWith("mp:")) id else null
+            if (id.startsWith("mp:external/") && !id.contains("9292992/299292")) id else null
         } catch (_: Throwable) {
             null
         }
     }
 
-    private fun resolveLargeImageAsset(imageUrl: String?): String? {
-        val u = imageUrl?.trim().orEmpty()
-        if (u.isBlank()) return null
-        if (u.startsWith("mp:")) return u
+    private fun resolveSingleImageAsset(u: String): String? {
+        if (u.startsWith("mp:external/")) return u
         if (!u.startsWith("http://") && !u.startsWith("https://")) return null
         imageAssetCache[u]?.let { return it }
         if (System.currentTimeMillis() < kizzyCooldownUntil) return null
 
-        var conn: HttpURLConnection? = null
-        return try {
-            val enc = URLEncoder.encode(u, "UTF-8")
-            conn = (URL("$KIZZY_IMAGE_API$enc").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 6_000
-                readTimeout = 6_000
-                setRequestProperty("Accept", "application/json")
+        val enc = URLEncoder.encode(u, "UTF-8")
+        // Kizzy cold-misses intermittently return dummy "mp:attachments/9292992/299292/test.png"
+        // before Discord finishes caching the URL; reject placeholders and retry briefly.
+        for (attempt in 0 until 3) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL("$KIZZY_IMAGE_API$enc").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6_000
+                    readTimeout = 6_000
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36")
+                }
+                val code = conn.responseCode
+                if (code == 429) {
+                    kizzyCooldownUntil = System.currentTimeMillis() + 2 * 60_000L
+                    Log.w(TAG, "Kizzy image worker rate-limited (429); cooling down 2m")
+                    return null
+                }
+                if (code !in 200..299) {
+                    Log.w(TAG, "Kizzy HTTP $code for $u (attempt ${attempt + 1})")
+                    return null
+                }
+                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                val assetId = parseKizzyAssetId(body)
+                if (assetId != null) {
+                    if (imageAssetCache.size > 64) imageAssetCache.clear()
+                    imageAssetCache[u] = assetId
+                    return assetId
+                }
+                Log.w(TAG, "Kizzy returned placeholder/invalid id for $u (attempt ${attempt + 1}): ${body.take(120)}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Kizzy image resolve failed (attempt ${attempt + 1}): ${t.message}")
+            } finally {
+                conn?.disconnect()
             }
-            val code = conn.responseCode
-            if (code == 429) {
-                kizzyCooldownUntil = System.currentTimeMillis() + 2 * 60_000L
-                Log.w(TAG, "Kizzy image worker rate-limited (429); cooling down 2m")
-                return null
+            if (attempt < 2) {
+                try { Thread.sleep(750L * (attempt + 1)) } catch (_: InterruptedException) { return null }
             }
-            if (code !in 200..299) return null
-            val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-            val assetId = parseKizzyAssetId(body) ?: return null
-            if (imageAssetCache.size > 64) imageAssetCache.clear()
-            imageAssetCache[u] = assetId
-            assetId
-        } catch (t: Throwable) {
-            Log.w(TAG, "Kizzy image resolve failed: ${t.message}")
-            null
-        } finally {
-            conn?.disconnect()
         }
+        return null
+    }
+
+    private fun resolveLargeImageAsset(imageUrl: String?, fallbackUrl: String? = null): String? {
+        val primary = imageUrl?.trim().orEmpty()
+        if (primary.isNotBlank()) {
+            resolveSingleImageAsset(primary)?.let { return it }
+        }
+        val fb = fallbackUrl?.trim().orEmpty()
+        if (fb.isNotBlank() && fb != primary) {
+            resolveSingleImageAsset(fb)?.let { return it }
+        }
+        return null
     }
 
     fun buildPresencePayloadJson(
@@ -159,7 +183,8 @@ object DiscordPresenceClient {
         durationMs: Long,
         posterUrl: String? = null,
         stateLabel: String = "Movie",
-        isTest: Boolean = false
+        isTest: Boolean = false,
+        fallbackPosterUrl: String? = null
     ) {
         val appCtx = context.applicationContext
         val accounts = DiscordAccountStore.listEnabledAccounts(appCtx)
@@ -179,7 +204,7 @@ object DiscordPresenceClient {
         setStatus("Connecting (${accounts.size} account(s))…")
         managerExec.execute {
             if (presenceEpoch.get() != myEpoch) return@execute
-            val largeAsset = resolveLargeImageAsset(posterUrl)
+            val largeAsset = resolveLargeImageAsset(posterUrl, fallbackPosterUrl)
             if (presenceEpoch.get() != myEpoch) return@execute
             val imgTag = if (largeAsset != null) "img ok" else "no img"
             lastImageTag = imgTag
