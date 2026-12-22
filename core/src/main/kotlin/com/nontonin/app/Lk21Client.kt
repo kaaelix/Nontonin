@@ -1329,6 +1329,19 @@ object Lk21Client {
             }
         }
 
+        // Mega.nz public file/embed: pure-HTTP API + loopback AES-128-CTR Range proxy (0% WebView!).
+        if (MegaExtractor.isMegaUrl(trimmed)) {
+            val mega = MegaExtractor.resolve(trimmed)
+            if (mega != null) {
+                return DirectStream(
+                    url = mega.playbackUrl,
+                    mimeType = "video/mp4",
+                    referer = "https://mega.nz/",
+                    sourceLabel = "MP4 (Mega)"
+                )
+            }
+        }
+
         // HYDRAX / AbyssPlayer (abyssplayer.com / abyss.to / abysscdn.com / short.icu):
         // Rewrite dead short.icu (NXDOMAIN) to live abysscdn.com/?v=<slug> before resolving.
         if (HydraxExtractor.isHydraxUrl(unwrapped) || HydraxExtractor.isHydraxUrl(trimmed)) {

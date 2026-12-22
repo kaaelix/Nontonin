@@ -1278,8 +1278,9 @@ class PlayerActivity : Activity() {
         val effectiveRef = MirrorSupport.preferredReferer(url, ref)
         val isDirect = MirrorSupport.isDirectMediaUrl(url)
         val isHydrax = MirrorSupport.isHydraxServer(serverName, url)
+        val isMega = MegaExtractor.isMegaUrl(url)
         val cachedSniff = sniffCache[url]?.takeIf { it.expiresAt > System.currentTimeMillis() }
-        val needsWrapper = !isDirect && !isHydrax && cachedSniff == null && MirrorSupport.needsIframeWrapper(serverName, url, effectiveRef)
+        val needsWrapper = !isDirect && !isHydrax && !isMega && cachedSniff == null && MirrorSupport.needsIframeWrapper(serverName, url, effectiveRef)
         usingIframeWrapper = needsWrapper
         triedServerIndices.add(serverIndex)
         releaseNativePlayer()
@@ -1289,7 +1290,7 @@ class PlayerActivity : Activity() {
         directFallbackDoneForGen = -1
         nativeReconnectRetries = 0
         lastNativeEmbedKey = url
-        webView.visibility = if (isHydrax) View.GONE else View.VISIBLE
+        webView.visibility = if (isHydrax || isMega) View.GONE else View.VISIBLE
 
         if (isDirect) {
             val headers = LinkedHashMap<String, String>()
@@ -1323,9 +1324,9 @@ class PlayerActivity : Activity() {
         val isPlaycdn = url.contains("playcdn", ignoreCase = true) || url.contains("/p2p/", ignoreCase = true)
         val isCast = serverName.equals("CAST", ignoreCase = true) || CastExtractor.isCastUrl(url)
         val isVideonodeIframe = url.contains("videonode.de/iframe", ignoreCase = true)
-        if (isPlaycdn || isVideonodeIframe || isHydrax || isCast) {
+        if (isPlaycdn || isVideonodeIframe || isHydrax || isCast || isMega) {
             val genSnap = loadGeneration
-            if (isPlaycdn || isHydrax) {
+            if (isPlaycdn || isHydrax || isMega) {
                 prepareNativePlayerSurface()
             } else {
                 showStartupCurtain("Menyiapkan $serverName…")
@@ -1333,7 +1334,7 @@ class PlayerActivity : Activity() {
             Thread {
                 Lk21Client.clearBlockedFlag()
                 val direct = try {
-                    if (isPlaycdn || isHydrax || isCast || isVideonodeIframe) {
+                    if (isPlaycdn || isHydrax || isCast || isVideonodeIframe || isMega) {
                         Lk21Client.resolveDirectStream(url, ref)
                     } else null
                 } catch (_: Throwable) { null }
