@@ -36,7 +36,7 @@ object TmdbClient {
     private const val IMG_STILL = "https://image.tmdb.org/t/p/w300"
     private const val TTL_MS = 24 * 60 * 60_000L
     private const val MISS_TTL_MS = 30 * 60_000L
-    private const val PREFS_NAME = "tmdb_meta_cache_v2"
+    private const val PREFS_NAME = "tmdb_meta_cache_v3"
     private const val MAX_DISK_ENTRIES = 400
 
     /** Dedicated fast thread pool so TMDB art never waits behind LK21 scraping or trailer resolution. */
@@ -52,9 +52,11 @@ object TmdbClient {
     private var diskLoaded = false
 
     private val CLEAN_PATTERNS = listOf(
+        Regex("\\[[^\\]]*\\]"),
         Regex("\\(\\d{4}\\)"),
-        Regex("\\b(sub(?:title)?\\s*indo(?:nesia)?|full\\s*movie|bluray|web-?dl|webrip|hdrip|hdcam|camrip|dvdrip|4k|uhd|1080p|720p|480p|hd)\\b", RegexOption.IGNORE_CASE),
-        Regex("\\bseason\\s*\\d+\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(sub(?:title)?\\s*indo(?:nesia)?|full\\s*movie|bluray|web-?dl|webrip|hdrip|hdcam|camrip|dvdrip|4k|uhd|1080p|720p|480p|hd|batch|ongoing|completed?|ova|ona|specials?|the\\s+animation)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b\\d+(?:st|nd|rd|th)\\s*season\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:final\\s*season|season\\s*\\d+|s\\d+|part\\s*\\d+|cour\\s*\\d+|chapter\\s*\\d+)\\b", RegexOption.IGNORE_CASE),
         Regex("\\beps?\\.?\\s*\\d+(?:\\s*[-–]\\s*\\d+)?\\b", RegexOption.IGNORE_CASE),
         Regex("\\s+[-–:]\\s*$")
     )
@@ -233,18 +235,64 @@ object TmdbClient {
                 null
             }
 
-            // Fallback to keyless AniList (via Worker proxy -> direct GraphQL) when TMDB misses or lacks trailer/backdrop
+            // Fallback to keyless AniList/Kitsu (via Worker proxy -> direct GraphQL).
+            // When TMDB misses (or lacks logoUrl) because of a romaji/subtitle title like "Part 2",
+            // retry TMDB using Kitsu/AniList's canonical English/Romaji title so transparent PNG logos hit!
             val meta = when {
-                tmdbMeta == null -> AniListClient.fetchMeta(rawTitle, y)
-                tmdbMeta.youtubeKey.isBlank() || tmdbMeta.backdropUrl.isBlank() -> {
-                    val ani = AniListClient.fetchMeta(rawTitle, y)
-                    if (ani != null) {
+                tmdbMeta == null -> {
+                    val aniRes = AniListClient.fetchResult(rawTitle, y)
+                    if (aniRes != null) {
+                        val aliases = listOf(aniRes.englishTitle, aniRes.romajiTitle)
+                            .map { cleanTitle(it) }
+                            .filter { it.length >= 2 && !it.equals(cleaned, ignoreCase = true) }
+                            .distinctBy { it.lowercase() }
+                        var aliasTmdb: TmdbMeta? = null
+                        for (alias in aliases) {
+                            aliasTmdb = try {
+                                resolve(apiKey, alias, y, kind)
+                                    ?: if (kind == "movie") resolve(apiKey, alias, y, "tv")
+                                    else resolve(apiKey, alias, y, "movie")
+                            } catch (_: Throwable) { null }
+                            if (aliasTmdb != null) break
+                        }
+                        if (aliasTmdb != null) {
+                            val ani = aniRes.meta
+                            aliasTmdb.copy(
+                                backdropUrl = aliasTmdb.backdropUrl.ifBlank { ani.backdropUrl },
+                                wideBackdropUrl = aliasTmdb.wideBackdropUrl.ifBlank { ani.wideBackdropUrl },
+                                youtubeKey = aliasTmdb.youtubeKey.ifBlank { ani.youtubeKey },
+                                overview = aliasTmdb.overview.ifBlank { ani.overview },
+                                rating = aliasTmdb.rating.ifBlank { ani.rating },
+                                runtimeMinutes = if (aliasTmdb.runtimeMinutes > 0) aliasTmdb.runtimeMinutes else ani.runtimeMinutes
+                            )
+                        } else {
+                            aniRes.meta
+                        }
+                    } else null
+                }
+                tmdbMeta.youtubeKey.isBlank() || tmdbMeta.backdropUrl.isBlank() || tmdbMeta.logoUrl.isBlank() -> {
+                    val aniRes = AniListClient.fetchResult(rawTitle, y)
+                    if (aniRes != null) {
+                        val ani = aniRes.meta
+                        var bestLogo = tmdbMeta.logoUrl
+                        if (bestLogo.isBlank()) {
+                            val eng = cleanTitle(aniRes.englishTitle)
+                            if (eng.length >= 2 && !eng.equals(cleaned, ignoreCase = true)) {
+                                val engTmdb = try {
+                                    resolve(apiKey, eng, y, kind)
+                                } catch (_: Throwable) { null }
+                                if (engTmdb != null && engTmdb.logoUrl.isNotBlank()) {
+                                    bestLogo = engTmdb.logoUrl
+                                }
+                            }
+                        }
                         tmdbMeta.copy(
                             backdropUrl = tmdbMeta.backdropUrl.ifBlank { ani.backdropUrl },
                             wideBackdropUrl = tmdbMeta.wideBackdropUrl.ifBlank { ani.wideBackdropUrl },
                             youtubeKey = tmdbMeta.youtubeKey.ifBlank { ani.youtubeKey },
                             overview = tmdbMeta.overview.ifBlank { ani.overview },
                             rating = tmdbMeta.rating.ifBlank { ani.rating },
+                            logoUrl = bestLogo,
                             runtimeMinutes = if (tmdbMeta.runtimeMinutes > 0) tmdbMeta.runtimeMinutes else ani.runtimeMinutes
                         )
                     } else tmdbMeta
@@ -277,6 +325,14 @@ object TmdbClient {
         if ((results == null || results.length() == 0) && yearParam.isNotEmpty()) {
             json = getJson("$base/search/$kind?${keyParam}query=$q&include_adult=false")
             results = json?.optJSONArray("results")
+        }
+        if ((results == null || results.length() == 0) && (title.contains(':') || title.contains(" - "))) {
+            val shortTitle = title.substringBefore(':').substringBefore(" - ").trim()
+            if (shortTitle.length >= 4 && !shortTitle.equals(title, ignoreCase = true)) {
+                val sq = URLEncoder.encode(shortTitle, "UTF-8")
+                json = getJson("$base/search/$kind?${keyParam}query=$sq&include_adult=false")
+                results = json?.optJSONArray("results")
+            }
         }
         if (results == null || results.length() == 0) return null
 

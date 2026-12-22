@@ -82,7 +82,7 @@ class MainActivity : Activity() {
     private var lastSearchResults: List<MovieItem> = emptyList()
     private var suppressSearchWatcher: Boolean = false
     private val searchDebounceRun = Runnable {
-        if (isFinishing || isDestroyed || activeTab != Tab.SEARCH) return@Runnable
+        if (isFinishing || isDestroyed || activeTab != Tab.SEARCH || !isCompact()) return@Runnable
         val q = searchInput.text.toString().trim()
         if (q != searchQuery) {
             searchQuery = q
@@ -6431,20 +6431,25 @@ class MainActivity : Activity() {
         val onQueryChanged: () -> Unit = {
             val tv = primeSearchQueryTv
             if (tv != null) {
-                tv.text = if (searchQuery.isBlank()) "Cari judul…" else searchQuery
-                tv.setTextColor(if (searchQuery.isBlank()) Color.parseColor("#788091") else Color.WHITE)
+                tv.text = if (searchQuery.isEmpty()) "Cari judul…" else searchQuery
+                tv.setTextColor(if (searchQuery.isEmpty()) Color.parseColor("#788091") else Color.WHITE)
             }
             if (::searchInput.isInitialized && searchInput.text?.toString() != searchQuery) {
+                suppressSearchWatcher = true
                 searchInput.setText(searchQuery)
+                suppressSearchWatcher = false
             }
+            handler.removeCallbacks(searchDebounceRun)
             handler.removeCallbacks(primeSearchDebounceRun)
-            if (searchQuery.isBlank()) {
+            val trimmed = searchQuery.trim()
+            if (trimmed.isEmpty()) {
                 lastSearchResults = emptyList()
+                primeSearchStatusTv?.visibility = View.GONE
                 refreshPrimeSearchView()
-            } else {
-                primeSearchStatusTv?.text = "Mencari \"$searchQuery\"…"
+            } else if (!searchQuery.endsWith(" ") && trimmed.length >= 2) {
+                primeSearchStatusTv?.text = "Mencari \"$trimmed\"…"
                 primeSearchStatusTv?.visibility = View.VISIBLE
-                handler.postDelayed(primeSearchDebounceRun, 300L)
+                handler.postDelayed(primeSearchDebounceRun, 550L)
             }
         }
         val keySize = dp(35)
@@ -6461,15 +6466,14 @@ class MainActivity : Activity() {
                     setMargins(dp(2), dp(2), dp(2), dp(2))
                 }
                 setOnClickListener {
-                    NetflixMotion.bounceClick(this) {
-                        searchQuery += ch
-                        onQueryChanged()
-                    }
+                    // Instant keypress with zero animation delay for responsive TV D-pad typing!
+                    searchQuery += ch
+                    onQueryChanged()
                 }
             }
             val normalBg = UiStyle.roundedBox(this, "#00000000", "#00000000", 6, 0)
             val focusBg = UiStyle.roundedBox(this, "#FFFFFF", "#FFFFFF", 6, 1)
-            NetflixMotion.attachTvFocus(keyTv, normalBg, focusBg, scale = 1.12f)
+            NetflixMotion.attachTvFocus(keyTv, normalBg, focusBg, scale = 1.08f)
             val prevF = keyTv.onFocusChangeListener
             keyTv.setOnFocusChangeListener { v, hasFocus ->
                 prevF?.onFocusChange(v, hasFocus)
@@ -6480,7 +6484,7 @@ class MainActivity : Activity() {
         }
         leftCol.addView(kbGrid)
 
-        // Control row: [␣] [⌫] [Hapus]
+        // Control row: [Spasi] [⌫] [Hapus]
         val ctrlRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -6500,10 +6504,10 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(0, dp(34), weight).apply {
                     marginEnd = dp(6)
                 }
-                setOnClickListener { NetflixMotion.bounceClick(this, action) }
+                setOnClickListener { action() }
                 val nBg = UiStyle.roundedBox(this@MainActivity, "#1E2430", "#2C3546", 6, 1)
                 val fBg = UiStyle.roundedBox(this@MainActivity, "#FFFFFF", "#FFFFFF", 6, 1)
-                NetflixMotion.attachTvFocus(this, nBg, fBg, scale = 1.06f)
+                NetflixMotion.attachTvFocus(this, nBg, fBg, scale = 1.05f)
                 val prevF = onFocusChangeListener
                 setOnFocusChangeListener { v, hasFocus ->
                     prevF?.onFocusChange(v, hasFocus)
@@ -6511,19 +6515,19 @@ class MainActivity : Activity() {
                 }
             }
         }
-        ctrlRow.addView(makeCtrlKey("␣", 1.1f) {
+        ctrlRow.addView(makeCtrlKey("Spasi", 1.35f) {
             if (searchQuery.isNotEmpty() && !searchQuery.endsWith(" ")) {
                 searchQuery += " "
                 onQueryChanged()
             }
         })
-        ctrlRow.addView(makeCtrlKey("⌫", 0.9f) {
+        ctrlRow.addView(makeCtrlKey("⌫", 0.85f) {
             if (searchQuery.isNotEmpty()) {
                 searchQuery = searchQuery.dropLast(1)
                 onQueryChanged()
             }
         })
-        ctrlRow.addView(makeCtrlKey("Hapus", 1.3f) {
+        ctrlRow.addView(makeCtrlKey("Hapus", 1.15f) {
             if (searchQuery.isNotEmpty()) {
                 searchQuery = ""
                 onQueryChanged()

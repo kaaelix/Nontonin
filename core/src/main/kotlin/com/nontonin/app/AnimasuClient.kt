@@ -288,8 +288,12 @@ object AnimasuClient {
         val rawTitle = H1_RE.find(html)?.groupValues?.get(1)?.let { Lk21Client.cleanText(it) } ?: "Untitled"
         val title = rawTitle.replace(Regex("""\s+Sub\s+Indo\s*$""", RegexOption.IGNORE_CASE), "").trim()
 
-        val synopsis = (DESC_RE.find(html)?.groupValues?.get(1) ?: SINOPSIS_RE.find(html)?.groupValues?.get(1))
+        val rawSynopsis = (DESC_RE.find(html)?.groupValues?.get(1) ?: SINOPSIS_RE.find(html)?.groupValues?.get(1))
             ?.let { Lk21Client.cleanText(it) } ?: ""
+        // Strip scraped wiki/MAL boilerplate occasionally pasted into Animasu synopses
+        val synopsis = rawSynopsis
+            .replace(Regex("""EditBackground.*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
 
         val speHtml = SPE_SPAN_RE.find(html)?.groupValues?.get(1) ?: ""
         val metaParts = SPAN_ITEM_RE.findAll(speHtml)
@@ -307,6 +311,7 @@ object AnimasuClient {
 
         val epListHtml = extractElementInnerById(html, "daftarepisode")
         val seenEpUrls = HashSet<String>(1024)
+        val seenEpKeys = HashSet<String>(1024)
         val rawEps = ArrayList<EpisodeItem>(1024)
         for (m in EP_LINK_RE.findAll(epListHtml)) {
             val rawLabel = m.groupValues[2]
@@ -322,7 +327,9 @@ object AnimasuClient {
             val href = Lk21Client.resolveUrl(finalUrl, rawHref)
             if (!seenEpUrls.add(href)) continue
             val epNo = DIGITS_RE.find(label)?.groupValues?.get(1)?.toIntOrNull() ?: (rawEps.size + 1)
-            rawEps.add(EpisodeItem(season = "1", episodeNo = epNo, title = label.ifEmpty { "Episode $epNo" }, url = href))
+            val normLabel = label.ifEmpty { "Episode $epNo" }
+            if (!seenEpKeys.add("$epNo|${normLabel.lowercase()}")) continue
+            rawEps.add(EpisodeItem(season = "1", episodeNo = epNo, title = normLabel, url = href))
         }
         val orderedEps = rawEps.reversed()
         val detectedSeason = detectSeasonNumber(title)
@@ -353,15 +360,90 @@ object AnimasuClient {
         return detail
     }
 
-    private val SEASON_NUM_RE = Regex("""\b(?:season|musim|s)\s*([2-9]\d?|\d{2})\b|\b([2-9])(?:nd|rd|th)\s+season\b""", RegexOption.IGNORE_CASE)
+    private val SEASON_NUM_RE = Regex(
+        """\b(?:season|musim|s)\s*([2-9]\d?|\d{2})\b|\b([2-9])(?:nd|rd|th)\s+season\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ROMAN_SEASON_RE = Regex(
+        """(?:^|\s)(II|III|IV|V|VI)(?=\s*(?:$|:|-|–|—|part\b|cour\b|sub\b|batch\b|\())""",
+        RegexOption.IGNORE_CASE
+    )
+    private val PART_NUM_RE = Regex("""\b(?:part|cour)\s*(\d+)\b""", RegexOption.IGNORE_CASE)
     private val FRANCHISE_STRIP_RE = Regex(
-        """\b(?:season|musim|part|cour|stage|chapter|arc|movie|film|ova|ona|special|serial|batch|sub\s+indo)\b.*$|\bS\d+\b.*$|\b\d+(?:st|nd|rd|th)\s+season\b.*$""",
+        """\b(?:season|musim|part|cour|stage|chapter|arc|movie|film|ova|ona|special|serial|batch|sub\s+indo)\b.*$|\bS\d+\b.*$|\b\d+(?:st|nd|rd|th)\s+season\b.*$|\s+(?:II|III|IV|V|VI)\b.*$""",
         RegexOption.IGNORE_CASE
     )
 
     fun detectSeasonNumber(title: String): String {
-        val m = SEASON_NUM_RE.find(title) ?: return "1"
-        return (m.groupValues[1].ifBlank { m.groupValues[2] }).ifBlank { "1" }
+        SEASON_NUM_RE.find(title)?.let { m ->
+            val v = m.groupValues[1].ifBlank { m.groupValues[2] }
+            if (v.isNotBlank()) return v
+        }
+        ROMAN_SEASON_RE.find(title)?.let { m ->
+            return when (m.groupValues[1].uppercase()) {
+                "II" -> "2"
+                "III" -> "3"
+                "IV" -> "4"
+                "V" -> "5"
+                "VI" -> "6"
+                else -> "1"
+            }
+        }
+        return "1"
+    }
+
+    fun detectPartNumber(title: String): Int {
+        return PART_NUM_RE.find(title)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    }
+
+    fun formatSeasonBadge(title: String): String {
+        val low = title.lowercase()
+        val isOva = low.contains("ova") || low.contains("ona") || low.contains("special")
+        val isMovie = low.contains("movie") || low.contains("film")
+        val sNum = detectSeasonNumber(title).toIntOrNull() ?: 1
+        val pNum = detectPartNumber(title)
+        return when {
+            isMovie -> "Movie"
+            isOva -> "OVA"
+            sNum > 1 && pNum > 0 -> "S$sNum · P$pNum"
+            sNum > 1 -> "S$sNum"
+            pNum > 0 -> "P$pNum"
+            else -> ""
+        }
+    }
+
+    private val MAINLINE_SUFFIX_RE = Regex(
+        """^(?:(?:season|musim|s)\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+|II|III|IV|V|VI|sub\s+indo|batch|tv|final\s+season|the\s+animation|[\s:\-–—])*$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isMainlineEntry(title: String, baseTitle: String): Boolean {
+        val low = title.lowercase()
+        if (low.contains("movie") || low.contains("film") || low.contains("ova") ||
+            low.contains("ona") || low.contains("special") || low.contains("nikki") ||
+            low.contains("chibi") || low.contains("recap") || low.contains("kanwa")
+        ) return false
+        val normTitle = title.lowercase().replace(Regex("""[^a-z0-9\s]"""), " ").replace(Regex("""\s+"""), " ").trim()
+        val normBase = baseTitle.lowercase().replace(Regex("""[^a-z0-9\s]"""), " ").replace(Regex("""\s+"""), " ").trim()
+        if (normTitle == normBase) return true
+        if (!normTitle.startsWith(normBase)) return false
+        val rest = normTitle.removePrefix(normBase).trim()
+        return MAINLINE_SUFFIX_RE.matches(rest)
+    }
+
+    fun seasonSortKey(item: MovieItem, baseTitle: String = extractBaseFranchiseTitle(item.title)): Triple<Int, Int, Int> {
+        val low = item.title.lowercase()
+        val isMovie = low.contains("movie") || low.contains("film") || !item.isSeries
+        val isOva = low.contains("ova") || low.contains("ona") || low.contains("special")
+        val typeRank = when {
+            isMovie -> 2
+            isOva -> 1
+            isMainlineEntry(item.title, baseTitle) -> 0
+            else -> 1 // Spin-offs / side stories (e.g. Tensura Nikki, Coleus no Yume, Kanwa) sort AFTER S1..S4!
+        }
+        val sNum = detectSeasonNumber(item.title).toIntOrNull() ?: 1
+        val pNum = detectPartNumber(item.title)
+        return Triple(typeRank, sNum, pNum)
     }
 
     fun extractBaseFranchiseTitle(title: String): String {
@@ -376,41 +458,46 @@ object AnimasuClient {
     fun fetchRelatedSeasons(title: String, currentUrl: String): List<MovieItem> {
         val base = extractBaseFranchiseTitle(title)
         if (base.length < 3) return emptyList()
-        val cacheKey = "ani:rel:${base.lowercase()}"
+        val normBase = base.lowercase().replace(Regex("""[^a-z0-9\s]"""), " ").replace(Regex("""\s+"""), " ").trim()
+        val cacheKey = "ani:rel:v2:${base.lowercase()}"
         val all = getCached<List<MovieItem>>(cacheKey) ?: run {
-            val found = search(base, 1)
-            if (found.isNotEmpty()) putCached(cacheKey, found, DETAIL_TTL_MS)
-            found
+            val p1 = search(base, 1)
+            val combined = ArrayList<MovieItem>(p1)
+            if (p1.size >= 12) {
+                val p2 = search(base, 2)
+                combined.addAll(p2)
+                val hasS1 = combined.any { c ->
+                    c.title.lowercase().replace(Regex("""[^a-z0-9\s]"""), " ").replace(Regex("""\s+"""), " ").trim() == normBase
+                }
+                if (!hasS1 && p2.size >= 8) {
+                    combined.addAll(search(base, 3))
+                }
+            }
+            if (combined.isNotEmpty()) putCached(cacheKey, combined, DETAIL_TTL_MS)
+            combined
         }
-        val baseTokens = base.lowercase()
-            .replace(Regex("""[^a-z0-9\s]"""), " ")
-            .split(Regex("""\s+"""))
-            .filter { it.length >= 3 }
-            .toSet()
+        val baseTokens = normBase.split(' ').filter { it.length >= 2 }.toSet()
         if (baseTokens.isEmpty()) return emptyList()
-        val minMatch = if (baseTokens.size == 1) 1 else minOf(2, baseTokens.size)
+        val minMatch = kotlin.math.ceil(baseTokens.size * 0.75).toInt().coerceAtLeast(1)
         return all
             .filter { candidate ->
                 candidate.link != currentUrl && run {
-                    val ct = candidate.title.lowercase().replace(Regex("""[^a-z0-9\s]"""), " ")
-                    val cTokens = ct.split(Regex("""\s+""")).toSet()
+                    val ct = candidate.title.lowercase().replace(Regex("""[^a-z0-9\s]"""), " ").replace(Regex("""\s+"""), " ").trim()
+                    if (ct.startsWith(normBase)) return@run true
+                    val cTokens = ct.split(' ').toSet()
                     baseTokens.count { it in cTokens } >= minMatch
                 }
             }
             .distinctBy { it.link }
             .sortedWith(
-                compareBy<MovieItem> { item ->
-                    val sNum = detectSeasonNumber(item.title).toIntOrNull() ?: 1
-                    val isMovie = item.title.contains("movie", ignoreCase = true) || !item.isSeries
-                    val isOva = item.title.contains("ova", ignoreCase = true) || item.title.contains("special", ignoreCase = true)
-                    when {
-                        !isMovie && !isOva -> sNum
-                        isOva -> 50 + sNum
-                        else -> 80 + sNum
-                    }
-                }.thenBy { it.title }
+                compareBy<MovieItem>(
+                    { seasonSortKey(it, base).first },
+                    { seasonSortKey(it, base).second },
+                    { seasonSortKey(it, base).third },
+                    { it.title }
+                )
             )
-            .take(10)
+            .take(12)
     }
 
     private fun extractElementInnerById(html: String, id: String): String {
@@ -451,7 +538,7 @@ object AnimasuClient {
             if (shortM != null) absSrc = "https://abysscdn.com/?v=${shortM.groupValues[1]}"
             val low = absSrc.lowercase()
             if (!low.startsWith("http://") && !low.startsWith("https://")) return
-            if (low.contains("youtube.com") || low.contains("facebook.com") || low.contains("cbox.ws") || low.contains("googletagmanager")) return
+            if (low.contains("youtube.com") || low.contains("facebook.com") || low.contains("cbox.ws") || low.contains("googletagmanager") || low.contains("bestx.stream")) return
             if (!seen.add(absSrc)) return
             val info = MirrorSupport.identify(absSrc)
             val label = rawLabel.trim().ifBlank { info.displayName }
@@ -480,20 +567,22 @@ object AnimasuClient {
             if (directVal.isNotBlank()) addMirror(directVal, label)
         }
 
-        // 2. Modern anime theme mirror buttons (data-video / data-embed / data-player / data-url)
-        for (m in DATA_EMBED_RE.findAll(html)) {
-            val raw = m.groupValues[1].trim()
-            if (raw.endsWith(".jpg", true) || raw.endsWith(".png", true) || raw.endsWith(".webp", true) || raw.endsWith(".svg", true)) continue
-            val isLikelyEmbed = raw.startsWith("http", true) || raw.startsWith("//")
-            val candidate = if (isLikelyEmbed) {
-                raw
-            } else {
-                val dec = try { String(Base64.getMimeDecoder().decode(raw), Charsets.UTF_8) } catch (_: Exception) { "" }
-                IFRAME_SRC_RE.find(dec)?.groupValues?.get(1)?.trim().orEmpty()
-            }
-            if (candidate.isNotBlank()) {
-                val lbl = Lk21Client.cleanText(m.groupValues[2]).take(24)
-                addMirror(candidate, lbl)
+        // 2. Modern anime theme mirror buttons (ONLY when <select class="mirror"> was absent so download/sidebar widgets never pollute servers!)
+        if (out.isEmpty()) {
+            for (m in DATA_EMBED_RE.findAll(html)) {
+                val raw = m.groupValues[1].trim()
+                if (raw.endsWith(".jpg", true) || raw.endsWith(".png", true) || raw.endsWith(".webp", true) || raw.endsWith(".svg", true)) continue
+                val isLikelyEmbed = raw.startsWith("http", true) || raw.startsWith("//")
+                val candidate = if (isLikelyEmbed) {
+                    raw
+                } else {
+                    val dec = try { String(Base64.getMimeDecoder().decode(raw), Charsets.UTF_8) } catch (_: Exception) { "" }
+                    IFRAME_SRC_RE.find(dec)?.groupValues?.get(1)?.trim().orEmpty()
+                }
+                if (candidate.isNotBlank()) {
+                    val lbl = Lk21Client.cleanText(m.groupValues[2]).take(24)
+                    addMirror(candidate, lbl)
+                }
             }
         }
 

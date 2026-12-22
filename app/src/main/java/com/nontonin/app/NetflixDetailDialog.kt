@@ -1026,48 +1026,71 @@ class NetflixDetailDialog(
                 ).apply { bottomMargin = dp(16) }
             }
             val rsRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-            val curChipLabel = if (selectedSeason.isNotBlank() && selectedSeason != "1") "Season $selectedSeason · Aktif" else "Aktif"
-            rsRow.addView(TextView(activity).apply {
-                text = curChipLabel
-                setTextColor(Color.BLACK)
-                textSize = 11.5f
-                typeface = UiStyle.fontBody(activity, 700)
-                setPadding(dp(12), dp(7), dp(12), dp(7))
-                background = UiStyle.roundedBox(activity, "#FFFFFF", "#FFFFFF", 99, 1)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = dp(8)
-                }
-            })
-            for (rel in relatedSeasons) {
-                val baseLbl = AnimasuClient.extractBaseFranchiseTitle(item.title)
-                val shortLbl = rel.title
+            val baseLbl = AnimasuClient.extractBaseFranchiseTitle(item.title)
+            val orderedSeries = (listOf(item) + relatedSeasons)
+                .distinctBy { it.link }
+                .sortedWith(
+                    compareBy<MovieItem>(
+                        { AnimasuClient.seasonSortKey(it, baseLbl).first },
+                        { AnimasuClient.seasonSortKey(it, baseLbl).second },
+                        { AnimasuClient.seasonSortKey(it, baseLbl).third },
+                        { it.title }
+                    )
+                )
+            for (rel in orderedSeries) {
+                val isCurrent = rel.link == item.link
+                val sortKey = AnimasuClient.seasonSortKey(rel, baseLbl)
+                val badge = AnimasuClient.formatSeasonBadge(rel.title)
+                val trimmed = rel.title
                     .replace(baseLbl, "", ignoreCase = true)
+                    .replace(Regex("""^(?:Movie|Film|OVA|ONA|Special)\s*[:\-–—]?\s*""", RegexOption.IGNORE_CASE), "")
                     .trim(' ', ':', '-', '–', '—')
-                    .ifBlank { rel.title }
-                    .take(28)
-                val chip = TextView(activity).apply {
-                    text = shortLbl
-                    setTextColor(Color.WHITE)
-                    textSize = 11.5f
-                    typeface = UiStyle.fontBody(activity, 700)
-                    setPadding(dp(12), dp(7), dp(12), dp(7))
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        marginEnd = dp(8)
-                    }
-                    setOnClickListener {
-                        NetflixMotion.bounceClick(this) {
-                            dialog.dismiss()
-                            onOpenRelated.invoke(rel)
+                val shortLbl = when {
+                    sortKey.first == 2 && trimmed.isNotBlank() -> "Movie · ${trimmed.take(18)}"
+                    sortKey.first == 1 && badge == "OVA" && trimmed.isNotBlank() -> "OVA · ${trimmed.take(18)}"
+                    sortKey.first == 0 && badge.isNotBlank() -> badge
+                    sortKey.first == 0 -> "S1"
+                    trimmed.isNotBlank() -> trimmed.take(22)
+                    badge.isNotBlank() -> badge
+                    else -> rel.title.take(22)
+                } + if (isCurrent) " · Aktif" else ""
+                if (isCurrent) {
+                    rsRow.addView(TextView(activity).apply {
+                        text = shortLbl
+                        setTextColor(Color.BLACK)
+                        textSize = 11.5f
+                        typeface = UiStyle.fontBody(activity, 700)
+                        setPadding(dp(12), dp(7), dp(12), dp(7))
+                        background = UiStyle.roundedBox(activity, "#FFFFFF", "#FFFFFF", 99, 1)
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = dp(8)
+                        }
+                    })
+                } else {
+                    val chip = TextView(activity).apply {
+                        text = shortLbl
+                        setTextColor(Color.WHITE)
+                        textSize = 11.5f
+                        typeface = UiStyle.fontBody(activity, 700)
+                        setPadding(dp(12), dp(7), dp(12), dp(7))
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = dp(8)
+                        }
+                        setOnClickListener {
+                            NetflixMotion.bounceClick(this) {
+                                dialog.dismiss()
+                                onOpenRelated.invoke(rel)
+                            }
                         }
                     }
+                    NetflixMotion.attachTvFocus(
+                        chip,
+                        UiStyle.roundedBox(activity, "#26262C", "#44FFFFFF", 99, 1),
+                        UiStyle.roundedBox(activity, "#E50914", "#FFFFFF", 99, 3),
+                        scale = 1.07f
+                    )
+                    rsRow.addView(chip)
                 }
-                NetflixMotion.attachTvFocus(
-                    chip,
-                    UiStyle.roundedBox(activity, "#26262C", "#44FFFFFF", 99, 1),
-                    UiStyle.roundedBox(activity, "#E50914", "#FFFFFF", 99, 3),
-                    scale = 1.07f
-                )
-                rsRow.addView(chip)
             }
             rsScroll.addView(rsRow)
             bodyContainer.addView(rsScroll)

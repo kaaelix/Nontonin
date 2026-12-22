@@ -41,7 +41,7 @@ object MirrorSupport {
         Regex("""filemoon|moonmov|kerapoxy|fmoonembed""", RegexOption.IGNORE_CASE) to
             MirrorInfo("filemoon", "Filemoon", 1, wrapInIframe = true),
         Regex("""mp4upload\.com""", RegexOption.IGNORE_CASE) to
-            MirrorInfo("mp4upload", "MP4Upload", 2, wrapInIframe = true, preferOwnReferer = true),
+            MirrorInfo("mp4upload", "MP4Upload", 1, wrapInIframe = true, preferOwnReferer = true),
         Regex("""yourupload\.com|yucache""", RegexOption.IGNORE_CASE) to
             MirrorInfo("yourupload", "YourUpload", 2, wrapInIframe = true, preferOwnReferer = true),
         Regex("""dood|d0000d|d000d|ds2play|dooood|myvidplay|vidply""", RegexOption.IGNORE_CASE) to
@@ -83,7 +83,11 @@ object MirrorSupport {
         Regex("""f16px|turbovid|rpmvid""", RegexOption.IGNORE_CASE) to
             MirrorInfo("turbo", "TurboVid", 3, wrapInIframe = true),
         Regex("""mega\.nz|mega\.co\.nz""", RegexOption.IGNORE_CASE) to
-            MirrorInfo("mega", "Mega", 5, wrapInIframe = false)
+            MirrorInfo("mega", "Mega", 1, wrapInIframe = false),
+        Regex("""bestx\.stream""", RegexOption.IGNORE_CASE) to
+            MirrorInfo("bestx", "BestX", 6, wrapInIframe = true),
+        Regex("""terabox\.com|teraboxapp\.com|1024terabox\.com""", RegexOption.IGNORE_CASE) to
+            MirrorInfo("terabox", "Terabox", 6, wrapInIframe = false)
     )
 
     private val DEFAULT_INFO = MirrorInfo("embed", "Mirror", 3, wrapInIframe = true)

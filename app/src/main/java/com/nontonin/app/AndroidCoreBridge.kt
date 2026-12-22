@@ -5,6 +5,15 @@ import android.util.Log
 import android.webkit.CookieManager
 
 /**
+ * Tracks whether a WebView has actually been instantiated in this process.
+ * Calling CookieManager.getInstance() before any WebView exists loads the full
+ * Chromium engine (~100-150 MB RAM on 32-bit Android TV) during MainActivity startup!
+ */
+object AndroidWebCookies {
+    @Volatile var active: Boolean = false
+}
+
+/**
  * Android adapter connecting `:core` (`Lk21Client`, `AnimasuClient`, `SnapAnyTrailerClient`)
  * to Android `Log`, `WebView` `CookieManager`, and `DohNetwork`.
  */
@@ -17,7 +26,8 @@ fun Lk21Client.init(context: Context) {
         }
     }
     NontoninPlatform.cookieProvider = { rawUrl ->
-        try { CookieManager.getInstance().getCookie(rawUrl).orEmpty() } catch (_: Throwable) { "" }
+        if (!AndroidWebCookies.active) ""
+        else try { CookieManager.getInstance().getCookie(rawUrl).orEmpty() } catch (_: Throwable) { "" }
     }
     NontoninPlatform.connectionOpener = { rawUrl -> DohNetwork.openConnection(rawUrl) }
     NontoninPlatform.onClearNetworkCache = { DohNetwork.clearCache() }

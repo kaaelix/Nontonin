@@ -22,16 +22,17 @@ object AniListClient {
     @Volatile
     var proxyBaseUrl: String = ""
 
-    private data class CacheEntry(val expiresAt: Long, val meta: TmdbMeta?)
+    private data class CacheEntry(val expiresAt: Long, val result: AniListResult?)
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
 
     private val ANIME_NOISE_RE = Regex(
-        """\b(?:sub(?:title)?\s*indo(?:nesia)?|batch|ongoing|complete|completed|episode\s*\d+|eps?\s*\d+|ova|ona|special|movie)\b""",
+        """\b(?:sub(?:title)?\s*indo(?:nesia)?|batch|ongoing|complete|completed|episode\s*\d+|eps?\s*\d+|ova|ona|specials?|movie|the\s+animation|final\s*season|part\s*\d+|cour\s*\d+)\b""",
         RegexOption.IGNORE_CASE
     )
     private val YEAR_PAREN_RE = Regex("""\s*\(\d{4}\)\s*""")
-    private val SEASON_RE = Regex("""\s*[-:]?\s*(?:season|s)\s*\d+\b""", RegexOption.IGNORE_CASE)
+    private val BRACKET_TAG_RE = Regex("""\s*\[[^\]]*\]\s*""")
+    private val SEASON_RE = Regex("""\s*[-:]?\s*(?:\d+(?:st|nd|rd|th)\s*season|(?:season|s)\s*\d+)\b""", RegexOption.IGNORE_CASE)
     private val HTML_TAG_RE = Regex("""<[^>]+>""")
     private val MULTI_SPACE_RE = Regex("""\s+""")
 
@@ -41,11 +42,18 @@ object AniListClient {
             "id title { romaji english native } bannerImage coverImage { extraLarge large } " +
             "description(asHtml: false) averageScore episodes duration genres status seasonYear trailer { id site } } }"
 
+    data class AniListResult(
+        val meta: TmdbMeta,
+        val englishTitle: String = "",
+        val romajiTitle: String = ""
+    )
+
     internal fun cleanAnimeTitle(raw: String): String {
         return raw
+            .replace(BRACKET_TAG_RE, " ")
             .replace(YEAR_PAREN_RE, " ")
-            .replace(ANIME_NOISE_RE, " ")
             .replace(SEASON_RE, " ")
+            .replace(ANIME_NOISE_RE, " ")
             .replace(MULTI_SPACE_RE, " ")
             .trim(' ', '-', ':', '|')
     }
@@ -63,7 +71,9 @@ object AniListClient {
             .trim()
     }
 
-    internal fun parseResponse(jsonBody: String): TmdbMeta? {
+    internal fun parseResponse(jsonBody: String): TmdbMeta? = parseResult(jsonBody)?.meta
+
+    internal fun parseResult(jsonBody: String): AniListResult? {
         return try {
             val root = JSONObject(jsonBody)
             val media = root.optJSONObject("data")?.optJSONObject("Media") ?: return null
@@ -81,48 +91,57 @@ object AniListClient {
             val score = media.optInt("averageScore", 0)
             val rating = if (score > 0) String.format(java.util.Locale.US, "%.1f", score / 10.0) else ""
             val runtime = media.optInt("duration", 0).coerceAtLeast(0)
+            val titleObj = media.optJSONObject("title")
+            val english = titleObj?.optString("english")?.takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+            val romaji = titleObj?.optString("romaji")?.takeIf { it.isNotBlank() && it != "null" }.orEmpty()
 
             if (backdrop.isBlank() && ytKey.isBlank() && overview.isBlank()) return null
 
-            TmdbMeta(
-                backdropUrl = backdrop,
-                youtubeKey = ytKey,
-                overview = overview,
-                rating = rating,
-                logoUrl = "",
-                certification = "",
-                runtimeMinutes = runtime,
-                cast = "",
-                director = "",
-                tmdbId = 0,
-                recommendations = emptyList(),
-                wideBackdropUrl = backdrop
+            AniListResult(
+                meta = TmdbMeta(
+                    backdropUrl = backdrop,
+                    youtubeKey = ytKey,
+                    overview = overview,
+                    rating = rating,
+                    logoUrl = "",
+                    certification = "",
+                    runtimeMinutes = runtime,
+                    cast = "",
+                    director = "",
+                    tmdbId = 0,
+                    recommendations = emptyList(),
+                    wideBackdropUrl = backdrop
+                ),
+                englishTitle = english,
+                romajiTitle = romaji
             )
         } catch (_: Throwable) {
             null
         }
     }
 
-    fun fetchMeta(rawTitle: String, year: String? = null): TmdbMeta? {
+    fun fetchMeta(rawTitle: String, year: String? = null): TmdbMeta? = fetchResult(rawTitle, year)?.meta
+
+    fun fetchResult(rawTitle: String, year: String? = null): AniListResult? {
         val cleaned = cleanAnimeTitle(rawTitle)
         if (cleaned.length < 2) return null
         val y = (year ?: "").filter { it.isDigit() }.take(4).takeIf { it.length == 4 }
         val key = "${cleaned.lowercase()}|${y.orEmpty()}"
         val now = System.currentTimeMillis()
-        cache[key]?.let { if (it.expiresAt > now) return it.meta }
+        cache[key]?.let { if (it.expiresAt > now) return it.result }
 
-        val meta = fetchViaProxy(cleaned, y)
+        val result = fetchViaProxy(cleaned, y)
             ?: fetchDirect(cleaned, y)
             ?: if (y != null) fetchViaProxy(cleaned, null) ?: fetchDirect(cleaned, null) else null
 
         cache[key] = CacheEntry(
-            expiresAt = System.currentTimeMillis() + if (meta != null) TTL_MS else MISS_TTL_MS,
-            meta = meta
+            expiresAt = System.currentTimeMillis() + if (result != null) TTL_MS else MISS_TTL_MS,
+            result = result
         )
-        return meta
+        return result
     }
 
-    private fun fetchViaProxy(title: String, year: String?): TmdbMeta? {
+    private fun fetchViaProxy(title: String, year: String?): AniListResult? {
         val base = proxyBaseUrl.trim().trimEnd('/')
         if (base.isEmpty()) return null
         var conn: HttpURLConnection? = null
@@ -137,7 +156,7 @@ object AniListClient {
             }
             if (conn.responseCode !in 200..299) return null
             val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-            parseResponse(body)
+            parseResult(body)
         } catch (_: Throwable) {
             null
         } finally {
@@ -145,7 +164,7 @@ object AniListClient {
         }
     }
 
-    private fun fetchDirect(title: String, year: String?): TmdbMeta? {
+    private fun fetchDirect(title: String, year: String?): AniListResult? {
         var conn: HttpURLConnection? = null
         return try {
             val vars = JSONObject().put("search", title)
@@ -167,7 +186,7 @@ object AniListClient {
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
             if (conn.responseCode !in 200..299) return null
             val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-            parseResponse(body)
+            parseResult(body)
         } catch (_: Throwable) {
             null
         } finally {

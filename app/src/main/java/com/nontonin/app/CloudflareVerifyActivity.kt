@@ -123,6 +123,7 @@ class CloudflareVerifyActivity : Activity() {
             setBackgroundColor(Color.parseColor("#141414"))
             isFocusable = true
             isFocusableInTouchMode = true
+            AndroidWebCookies.active = true
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             settings.apply {

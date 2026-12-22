@@ -13,7 +13,10 @@ import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -55,9 +58,11 @@ object MegaExtractor {
 
     private val specs = ConcurrentHashMap<String, MegaStreamSpec>()
     private val proxyLock = Any()
-    private val ioPool = Executors.newCachedThreadPool { r ->
-        Thread(r, "nontonin-mega-proxy").apply { isDaemon = true }
-    }
+    private val ioPool = ThreadPoolExecutor(
+        0, 16, 15L, TimeUnit.SECONDS, SynchronousQueue(),
+        ThreadFactory { r -> Thread(r, "nontonin-mega-proxy").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy()
+    )
     @Volatile private var proxyPort: Int = 0
     @Volatile private var serverSocket: ServerSocket? = null
 
@@ -160,7 +165,10 @@ object MegaExtractor {
                 val ss = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
                 serverSocket = ss
                 proxyPort = ss.localPort
-                ioPool.execute { acceptLoop(ss) }
+                Thread({ acceptLoop(ss) }, "nontonin-mega-accept").apply {
+                    isDaemon = true
+                    start()
+                }
                 proxyPort
             } catch (_: Throwable) {
                 0
@@ -172,7 +180,11 @@ object MegaExtractor {
         while (!ss.isClosed) {
             try {
                 val client = ss.accept()
-                ioPool.execute { handleClient(client) }
+                try {
+                    ioPool.execute { handleClient(client) }
+                } catch (_: Throwable) {
+                    try { client.close() } catch (_: Throwable) {}
+                }
             } catch (_: Throwable) {
                 if (ss.isClosed) break
             }

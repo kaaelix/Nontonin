@@ -266,9 +266,14 @@ object DiscordPresenceClient {
             val clearJson = buildClearPayloadJson()
             snapshot.forEach { s ->
                 // Send op:3 empty activities synchronously BEFORE closing the socket
-                s.sendJsonSync(clearJson)
+                if (s.sendJsonSync(clearJson)) {
+                    Log.d(TAG, "Sent op:3 clear activities")
+                } else {
+                    Log.d(TAG, "Clear skipped (session not yet identified)")
+                }
             }
-            try { Thread.sleep(120L) } catch (_: InterruptedException) {}
+            // Give Discord Gateway time to process op:3 clear before TCP FIN/1000 close
+            try { Thread.sleep(400L) } catch (_: InterruptedException) {}
             snapshot.forEach { s -> s.close() }
             if (sessions.isEmpty()) setStatus("Idle")
         }
@@ -299,18 +304,21 @@ object DiscordPresenceClient {
         }
 
         fun sendJson(json: String) {
-            if (!running.get() || !identified.get()) return
+            if (!running.get() || !identified.get() || presenceEpoch.get() != sessionEpoch) return
             Thread({
-                writeWsFrame(0x1, json.toByteArray(Charsets.UTF_8))
+                if (running.get() && presenceEpoch.get() == sessionEpoch) {
+                    writeWsFrame(0x1, json.toByteArray(Charsets.UTF_8))
+                }
             }, "discord-rpc-tx").apply {
                 isDaemon = true
                 start()
             }
         }
 
-        fun sendJsonSync(json: String) {
-            if (!running.get() || !identified.get()) return
+        fun sendJsonSync(json: String): Boolean {
+            if (!running.get() || !identified.get()) return false
             writeWsFrame(0x1, json.toByteArray(Charsets.UTF_8))
+            return true
         }
 
         fun close() {
@@ -496,6 +504,10 @@ object DiscordPresenceClient {
         }
 
         private fun sendIdentify() {
+            if (presenceEpoch.get() != sessionEpoch) {
+                close()
+                return
+            }
             val cleanToken = DiscordAccountStore.sanitizeToken(token)
             val props = JSONObject()
                 .put("os", "Linux")

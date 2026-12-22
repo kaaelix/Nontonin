@@ -9,7 +9,10 @@ import java.net.InetSocketAddress
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Loopback-only (`127.0.0.1`) HTTP Range proxy mirroring Android `HydraxR2DataSource` 1:1
@@ -31,9 +34,11 @@ object DesktopR2Proxy {
         synchronized(this) {
             if (server != null && port > 0) return port
             val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-            srv.executor = Executors.newCachedThreadPool { r ->
-                Thread(r, "desktop-r2-proxy").apply { isDaemon = true }
-            }
+            srv.executor = ThreadPoolExecutor(
+                0, 16, 15L, TimeUnit.SECONDS, SynchronousQueue(),
+                ThreadFactory { r -> Thread(r, "desktop-r2-proxy").apply { isDaemon = true } },
+                ThreadPoolExecutor.AbortPolicy()
+            )
             srv.createContext("/r2/") { exchange -> handle(exchange) }
             srv.start()
             server = srv

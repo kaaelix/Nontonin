@@ -15,7 +15,11 @@ import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Pure-JVM DNS-over-HTTPS (Cloudflare 1.1.1.1 -> 1.0.0.1 -> Google 8.8.8.8) + loopback
@@ -33,9 +37,21 @@ object DesktopDohNetwork {
     private val IPV4_RE = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
     private val dnsCache = ConcurrentHashMap<String, DnsEntry>()
     private val proxyLock = Any()
-    private val ioPool = Executors.newCachedThreadPool { r ->
-        Thread(r, "nontonin-desktop-doh").apply { isDaemon = true }
-    }
+    private val ioPool = ThreadPoolExecutor(
+        0, 48, 15L, TimeUnit.SECONDS, SynchronousQueue(),
+        ThreadFactory { r -> Thread(r, "nontonin-desktop-doh").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy()
+    )
+    private val relayPool = ThreadPoolExecutor(
+        0, 48, 15L, TimeUnit.SECONDS, SynchronousQueue(),
+        ThreadFactory { r -> Thread(r, "nontonin-desktop-doh-up").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy()
+    )
+    private val prefetchPool = ThreadPoolExecutor(
+        0, 2, 15L, TimeUnit.SECONDS, LinkedBlockingQueue(64),
+        ThreadFactory { r -> Thread(r, "nontonin-desktop-doh-pre").apply { isDaemon = true } },
+        ThreadPoolExecutor.DiscardPolicy()
+    )
 
     @Volatile private var proxyPort: Int = 0
     @Volatile private var serverSocket: ServerSocket? = null
@@ -53,7 +69,7 @@ object DesktopDohNetwork {
         for (raw in hosts) {
             val h = raw.trim().lowercase()
             if (h.isBlank() || isLiteralOrLocal(h)) continue
-            ioPool.execute {
+            prefetchPool.execute {
                 try { resolve(h) } catch (_: Throwable) {}
             }
         }
@@ -157,7 +173,10 @@ object DesktopDohNetwork {
                 val ss = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
                 serverSocket = ss
                 proxyPort = ss.localPort
-                ioPool.execute { acceptLoop(ss) }
+                Thread({ acceptLoop(ss) }, "nontonin-desktop-doh-accept").apply {
+                    isDaemon = true
+                    start()
+                }
                 proxyPort
             } catch (_: Throwable) {
                 0
@@ -169,7 +188,11 @@ object DesktopDohNetwork {
         while (!ss.isClosed) {
             try {
                 val client = ss.accept()
-                ioPool.execute { handleClient(client) }
+                try {
+                    ioPool.execute { handleClient(client) }
+                } catch (_: Throwable) {
+                    try { client.close() } catch (_: Throwable) {}
+                }
             } catch (_: Throwable) {
                 if (ss.isClosed) break
             }
@@ -210,9 +233,9 @@ object DesktopDohNetwork {
                 try {
                     output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
                     output.flush()
-                    client.soTimeout = 0
-                    remote.soTimeout = 0
-                    relayBidirectional(input, output, remote)
+                    client.soTimeout = 30_000
+                    remote.soTimeout = 30_000
+                    relayBidirectional(client, input, output, remote)
                 } finally {
                     try { remote.close() } catch (_: Throwable) {}
                 }
@@ -264,20 +287,27 @@ object DesktopDohNetwork {
         return null
     }
 
-    private fun relayBidirectional(cIn: InputStream, cOut: OutputStream, remote: Socket) {
+    private fun relayBidirectional(client: Socket, cIn: InputStream, cOut: OutputStream, remote: Socket) {
         val rIn = remote.getInputStream()
         val rOut = remote.getOutputStream()
-        val t = Thread({
-            try {
-                copyStream(cIn, rOut)
-                try { remote.shutdownOutput() } catch (_: Throwable) {}
-            } catch (_: Throwable) {}
-        }, "nontonin-doh-up").apply { isDaemon = true }
-        t.start()
+        val t = try {
+            relayPool.submit {
+                try {
+                    copyStream(cIn, rOut)
+                    try { remote.shutdownOutput() } catch (_: Throwable) {}
+                } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {
+            return
+        }
         try {
             copyStream(rIn, cOut)
-        } catch (_: Throwable) {}
-        try { t.join(500L) } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+        } finally {
+            try { remote.close() } catch (_: Throwable) {}
+            try { client.close() } catch (_: Throwable) {}
+            try { t.cancel(true) } catch (_: Throwable) {}
+        }
     }
 
     private fun copyStream(input: InputStream, output: OutputStream) {

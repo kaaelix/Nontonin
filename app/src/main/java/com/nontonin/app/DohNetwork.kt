@@ -20,7 +20,11 @@ import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
 /**
@@ -42,9 +46,22 @@ object DohNetwork {
 
     private val dnsCache = ConcurrentHashMap<String, DnsEntry>()
     private val proxyLock = Any()
-    private val ioPool = Executors.newCachedThreadPool { r ->
-        Thread(r, "mirunema-doh").apply { isDaemon = true }
-    }
+    // SynchronousQueue avoids ThreadPoolExecutor queueing CONNECT sockets behind corePoolSize keep-alives!
+    private val ioPool = ThreadPoolExecutor(
+        0, 48, 15L, TimeUnit.SECONDS, SynchronousQueue(),
+        ThreadFactory { r -> Thread(r, "mirunema-doh").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy()
+    )
+    private val relayPool = ThreadPoolExecutor(
+        0, 48, 15L, TimeUnit.SECONDS, SynchronousQueue(),
+        ThreadFactory { r -> Thread(r, "mirunema-doh-up").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy()
+    )
+    private val prefetchPool = ThreadPoolExecutor(
+        0, 2, 15L, TimeUnit.SECONDS, LinkedBlockingQueue(64),
+        ThreadFactory { r -> Thread(r, "mirunema-doh-pre").apply { isDaemon = true } },
+        ThreadPoolExecutor.DiscardPolicy()
+    )
 
     private val IPV4_RE = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
 
@@ -90,7 +107,7 @@ object DohNetwork {
         for (raw in hosts) {
             val h = raw.trim().lowercase()
             if (h.isBlank() || isLiteralOrLocal(h)) continue
-            ioPool.execute {
+            prefetchPool.execute {
                 try { resolve(h) } catch (_: Throwable) {}
             }
         }
@@ -227,7 +244,10 @@ object DohNetwork {
                 val ss = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
                 serverSocket = ss
                 proxyPort = ss.localPort
-                ioPool.execute { acceptLoop(ss) }
+                Thread({ acceptLoop(ss) }, "mirunema-doh-accept").apply {
+                    isDaemon = true
+                    start()
+                }
                 proxyPort
             } catch (_: Throwable) {
                 0
@@ -239,7 +259,15 @@ object DohNetwork {
         while (!ss.isClosed) {
             try {
                 val client = ss.accept()
-                ioPool.execute { handleProxyClient(client) }
+                try {
+                    ioPool.execute { handleProxyClient(client) }
+                } catch (_: Throwable) {
+                    try {
+                        client.getOutputStream().write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        client.getOutputStream().flush()
+                    } catch (_: Throwable) {}
+                    try { client.close() } catch (_: Throwable) {}
+                }
             } catch (_: Throwable) {
                 if (ss.isClosed) break
             }
@@ -280,9 +308,9 @@ object DohNetwork {
                 try {
                     output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
                     output.flush()
-                    client.soTimeout = 0
-                    remote.soTimeout = 0
-                    relayBidirectional(input, output, remote)
+                    client.soTimeout = 30_000
+                    remote.soTimeout = 30_000
+                    relayBidirectional(client, input, output, remote)
                 } finally {
                     try { remote.close() } catch (_: Throwable) {}
                 }
@@ -309,9 +337,9 @@ object DohNetwork {
                     sb.append("Connection: close\r\n\r\n")
                     rOut.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
                     rOut.flush()
-                    client.soTimeout = 0
-                    remote.soTimeout = 0
-                    relayBidirectional(input, output, remote)
+                    client.soTimeout = 30_000
+                    remote.soTimeout = 30_000
+                    relayBidirectional(client, input, output, remote)
                 } finally {
                     try { remote.close() } catch (_: Throwable) {}
                 }
@@ -343,15 +371,25 @@ object DohNetwork {
         return null
     }
 
-    private fun relayBidirectional(clientIn: InputStream, clientOut: OutputStream, remote: Socket) {
+    private fun relayBidirectional(client: Socket, clientIn: InputStream, clientOut: OutputStream, remote: Socket) {
         val remoteIn = remote.getInputStream()
         val remoteOut = remote.getOutputStream()
-        val t = ioPool.submit {
-            copyStream(clientIn, remoteOut)
-            try { remote.shutdownOutput() } catch (_: Throwable) {}
+        val t = try {
+            relayPool.submit {
+                copyStream(clientIn, remoteOut)
+                try { remote.shutdownOutput() } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {
+            return
         }
-        copyStream(remoteIn, clientOut)
-        try { t.cancel(true) } catch (_: Throwable) {}
+        try {
+            copyStream(remoteIn, clientOut)
+        } finally {
+            // Closing both sockets immediately unblocks the sibling blocking read() thread.
+            try { remote.close() } catch (_: Throwable) {}
+            try { client.close() } catch (_: Throwable) {}
+            try { t.cancel(true) } catch (_: Throwable) {}
+        }
     }
 
     private fun copyStream(src: InputStream, dst: OutputStream) {

@@ -61,6 +61,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.json.JSONObject
@@ -107,7 +108,7 @@ class PlayerActivity : Activity() {
     }
 
     private lateinit var root: FrameLayout
-    private lateinit var webView: WebView
+    private var webView: WebView? = null
     private var nativePlayerView: PlayerView? = null
     private var exoPlayer: ExoPlayer? = null
     @Volatile private var nativeActive = false
@@ -124,6 +125,9 @@ class PlayerActivity : Activity() {
     private var nativeStreamVariants: List<Lk21Client.StreamVariant> = emptyList()
     private var nativeSubtitles: List<Lk21Client.SubtitleTrack> = emptyList()
     private var nativeR2Specs: Map<String, HydraxExtractor.R2SourceSpec> = emptyMap()
+    private val triedVariantUrls = HashSet<String>()
+    private var preferredQualityHeight = 0
+    private var lastLoggedVideoRes = ""
     private var cfVerifyLaunchedForGen = -1
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var cursor: CursorOverlayView
@@ -293,7 +297,7 @@ class PlayerActivity : Activity() {
             }
             startupStatusTv.text = "Server lambat merespons. Coba ganti server atau buka layar manual."
             startupFallbackRow.visibility = View.VISIBLE
-            startupShowWebBtn.visibility = View.VISIBLE
+            startupShowWebBtn.visibility = if (isCurrentServerNativeOnly()) View.GONE else View.VISIBLE
             if (UiStyle.isTv(this)) {
                 startupShowWebBtn.post { startupShowWebBtn.requestFocus() }
             }
@@ -311,8 +315,8 @@ class PlayerActivity : Activity() {
                     else -> "Menghubungkan stream…"
                 }
             }
-            webView.evaluateJavascript(AdBlockFilter.ANTI_POPUP_JS, null)
-            webView.evaluateJavascript(AdBlockFilter.AUTO_START_PLAY_JS) { raw ->
+            webView?.evaluateJavascript(AdBlockFilter.ANTI_POPUP_JS, null)
+            webView?.evaluateJavascript(AdBlockFilter.AUTO_START_PLAY_JS) { raw ->
                 val res = decodeJsString(raw)
                 if (res != "PLAYING" && !hasControllableVideo && !webTouchPassthrough && !isFinishing && !isDestroyed) {
                     // Trusted center tap unlocks strict autoplay & stubborn CAST/P2P/HYDRAX center play buttons early!
@@ -412,7 +416,6 @@ class PlayerActivity : Activity() {
         buildViews()
         UiStyle.applySystemBarStyle(this)
         applyImmersiveMode()
-        setupWebView()
         saveWatchRecord(resumePositionMs, 0L)
         registerNetworkReconnectCallback()
         loadActiveServer()
@@ -556,7 +559,7 @@ class PlayerActivity : Activity() {
             osdSeekBar.progress = currentPosMs.toInt()
             osdTimeView.text = "${fmtTime(currentPosMs)} / ${fmtTime(currentDurMs)}"
         }
-        webView.evaluateJavascript(AdBlockFilter.seekVideoJs(deltaSec), null)
+        webView?.evaluateJavascript(AdBlockFilter.seekVideoJs(deltaSec), null)
         if (showSide) {
             hudOverlay.showSideSeek(isRight, accumSec)
         } else {
@@ -580,7 +583,7 @@ class PlayerActivity : Activity() {
             }
             return
         }
-        webView.evaluateJavascript(AdBlockFilter.TOGGLE_PLAY_JS) { raw ->
+        webView?.evaluateJavascript(AdBlockFilter.TOGGLE_PLAY_JS) { raw ->
             val state = decodeJsString(raw)
             when (state) {
                 "PLAYING" -> {
@@ -611,14 +614,6 @@ class PlayerActivity : Activity() {
 
     private fun buildViews() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-
-        webView = WebView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            setBackgroundColor(Color.BLACK)
-        }
 
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -757,7 +752,7 @@ class PlayerActivity : Activity() {
         buildNextEpisodeCard()
         buildStartupCurtain()
 
-        root.addView(webView)
+        // WebView is created lazily ONLY when a non-native server actually needs it!
         val pv = PlayerView(this).apply {
             useController = false
             setBackgroundColor(Color.BLACK)
@@ -1051,7 +1046,7 @@ class PlayerActivity : Activity() {
                         ep.seekTo(posMs)
                         ep.playWhenReady = true
                     } else {
-                        webView.evaluateJavascript(
+                        webView?.evaluateJavascript(
                             AdBlockFilter.seekToExactJs(posMs / 1000.0, preservePlay = true),
                             null
                         )
@@ -1251,6 +1246,20 @@ class PlayerActivity : Activity() {
         val ref = serverReferers.getOrNull(serverIndex) ?: "https://videonode.de/"
         val serverName = serverNames.getOrNull(serverIndex) ?: "Server"
         allowedBaseDomain = AdBlockFilter.baseDomain(url)
+        val safeUrlInfo = try {
+            val u = java.net.URI(url)
+            "${u.host.orEmpty()}${u.path.orEmpty().take(36)}"
+        } catch (_: Throwable) { url.take(48) }
+        val serverSummary = if (triedServerIndices.isEmpty()) {
+            serverNames.indices.joinToString(" | ") { idx ->
+                val h = try { java.net.URI(serverUrls.getOrNull(idx).orEmpty()).host.orEmpty() } catch (_: Throwable) { "?" }
+                "[$idx]${serverNames.getOrNull(idx)}=$h"
+            }
+        } else ""
+        if (serverSummary.isNotEmpty()) {
+            android.util.Log.d("NontoninPlayer", "Servers: $serverSummary")
+        }
+        android.util.Log.d("NontoninPlayer", "Load idx=$serverIndex srv='$serverName' target=$safeUrlInfo")
 
         hasControllableVideo = false
         webTouchPassthrough = false
@@ -1279,10 +1288,15 @@ class PlayerActivity : Activity() {
         val isDirect = MirrorSupport.isDirectMediaUrl(url)
         val isHydrax = MirrorSupport.isHydraxServer(serverName, url)
         val isMega = MegaExtractor.isMegaUrl(url)
+        val isBlogger = BloggerExtractor.isBloggerUrl(url)
+        val isAnimeDirect = AnimeDirectExtractor.canExtract(url)
+        val isNativeOnly = isHydrax || isMega || isBlogger
         val cachedSniff = sniffCache[url]?.takeIf { it.expiresAt > System.currentTimeMillis() }
-        val needsWrapper = !isDirect && !isHydrax && !isMega && cachedSniff == null && MirrorSupport.needsIframeWrapper(serverName, url, effectiveRef)
+        val needsWrapper = !isDirect && !isNativeOnly && !isAnimeDirect && cachedSniff == null && MirrorSupport.needsIframeWrapper(serverName, url, effectiveRef)
         usingIframeWrapper = needsWrapper
         triedServerIndices.add(serverIndex)
+        triedVariantUrls.clear()
+        lastLoggedVideoRes = ""
         releaseNativePlayer()
         sniffedForGen = -1
         sniffedIsMaster = false
@@ -1290,16 +1304,18 @@ class PlayerActivity : Activity() {
         directFallbackDoneForGen = -1
         nativeReconnectRetries = 0
         lastNativeEmbedKey = url
-        webView.visibility = if (isHydrax || isMega) View.GONE else View.VISIBLE
+        webView?.visibility = if (isNativeOnly) View.GONE else View.VISIBLE
 
         if (isDirect) {
             val headers = LinkedHashMap<String, String>()
             headers["Referer"] = effectiveRef
             headers["User-Agent"] = DESKTOP_UA
-            try {
-                val ck = CookieManager.getInstance().getCookie(url)
-                if (!ck.isNullOrBlank()) headers["Cookie"] = ck
-            } catch (_: Throwable) {}
+            if (AndroidWebCookies.active) {
+                try {
+                    val ck = CookieManager.getInstance().getCookie(url)
+                    if (!ck.isNullOrBlank()) headers["Cookie"] = ck
+                } catch (_: Throwable) {}
+            }
             prepareNativePlayerSurface()
             switchToNativePlayer(url, headers, loadGeneration)
             return
@@ -1324,9 +1340,9 @@ class PlayerActivity : Activity() {
         val isPlaycdn = url.contains("playcdn", ignoreCase = true) || url.contains("/p2p/", ignoreCase = true)
         val isCast = serverName.equals("CAST", ignoreCase = true) || CastExtractor.isCastUrl(url)
         val isVideonodeIframe = url.contains("videonode.de/iframe", ignoreCase = true)
-        if (isPlaycdn || isVideonodeIframe || isHydrax || isCast || isMega) {
+        if (isPlaycdn || isVideonodeIframe || isHydrax || isCast || isMega || isBlogger || isAnimeDirect) {
             val genSnap = loadGeneration
-            if (isPlaycdn || isHydrax || isMega) {
+            if (isPlaycdn || isNativeOnly || isAnimeDirect) {
                 prepareNativePlayerSurface()
             } else {
                 showStartupCurtain("Menyiapkan $serverName…")
@@ -1334,17 +1350,21 @@ class PlayerActivity : Activity() {
             Thread {
                 Lk21Client.clearBlockedFlag()
                 val direct = try {
-                    if (isPlaycdn || isHydrax || isCast || isVideonodeIframe || isMega) {
+                    if (isPlaycdn || isHydrax || isCast || isVideonodeIframe || isMega || isBlogger || isAnimeDirect) {
                         Lk21Client.resolveDirectStream(url, ref)
                     } else null
                 } catch (_: Throwable) { null }
-                val unwrapped = if (direct == null && !isHydrax && isVideonodeIframe) {
+                val unwrapped = if (direct == null && !isNativeOnly && isVideonodeIframe) {
                     try { Lk21Client.resolveVideonode(serverName, serverName.lowercase(), url) } catch (_: Throwable) { null }
                 } else null
                 val blockedUrl = if (direct == null) Lk21Client.consumeBlockedUrl() else null
                 handler.post {
                     if (isFinishing || isDestroyed || genSnap != loadGeneration) return@post
                     if (direct != null) {
+                        android.util.Log.d(
+                            "NontoninPlayer",
+                            "Direct resolve OK srv=$serverName label=${direct.sourceLabel} variants=${direct.variants.size} (0% WebView)"
+                        )
                         val headers = LinkedHashMap<String, String>()
                         headers["Referer"] = direct.referer
                         try {
@@ -1353,11 +1373,13 @@ class PlayerActivity : Activity() {
                                 headers["Origin"] = "${u.scheme}://${u.host}"
                             }
                         } catch (_: Throwable) {}
-                        headers["User-Agent"] = DESKTOP_UA
-                        try {
-                            val ck = CookieManager.getInstance().getCookie(direct.url)
-                            if (!ck.isNullOrBlank()) headers["Cookie"] = ck
-                        } catch (_: Throwable) {}
+                        headers["User-Agent"] = direct.userAgent.ifBlank { DESKTOP_UA }
+                        if (AndroidWebCookies.active) {
+                            try {
+                                val ck = CookieManager.getInstance().getCookie(direct.url)
+                                if (!ck.isNullOrBlank()) headers["Cookie"] = ck
+                            } catch (_: Throwable) {}
+                        }
                         sniffCache[url] = CachedSniff(
                             streamUrl = direct.url,
                             headers = headers,
@@ -1388,6 +1410,22 @@ class PlayerActivity : Activity() {
                         } else {
                             autoFailoverToNextServer("Hydrax stream tidak tersedia")
                         }
+                    } else if (isBlogger || isMega) {
+                        android.util.Log.w("NontoninPlayer", "Native-only resolve FAILED srv=$serverName url=$url")
+                        autoFailoverToNextServer("$serverName tidak tersedia")
+                    } else if (isAnimeDirect) {
+                        // Prefer failover to another pure-ExoPlayer mirror before ever touching WebView!
+                        val hasUntriedNative = serverUrls.indices.any {
+                            it !in triedServerIndices && MirrorSupport.identify(serverUrls.getOrNull(it)).priority <= 1
+                        }
+                        if (hasUntriedNative) {
+                            autoFailoverToNextServer("$serverName tidak tersedia")
+                        } else {
+                            val targetUrl = unwrapped?.embedUrl?.takeIf { it.isNotBlank() } ?: url
+                            val targetRef = unwrapped?.referer?.takeIf { it.isNotBlank() } ?: effectiveRef
+                            val wrap = MirrorSupport.needsIframeWrapper(serverName, targetUrl, targetRef)
+                            loadServerIntoWebView(targetUrl, targetRef, wrap, serverName)
+                        }
                     } else {
                         val targetUrl = unwrapped?.embedUrl?.takeIf { it.isNotBlank() } ?: url
                         val targetRef = unwrapped?.referer?.takeIf { it.isNotBlank() } ?: effectiveRef
@@ -1402,10 +1440,28 @@ class PlayerActivity : Activity() {
         loadServerIntoWebView(url, effectiveRef, needsWrapper, serverName)
     }
 
+    private fun ensureWebView(): WebView {
+        webView?.let { return it }
+        android.util.Log.d("NontoninPlayer", "Lazy-creating WebView (non-native mirror required)")
+        AndroidWebCookies.active = true
+        val wv = WebView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.BLACK)
+        }
+        webView = wv
+        root.addView(wv, 0)
+        setupWebView(wv)
+        return wv
+    }
+
     private fun loadServerIntoWebView(url: String, effectiveRef: String, needsWrapper: Boolean, serverName: String) {
         usingIframeWrapper = needsWrapper
         allowedBaseDomain = AdBlockFilter.baseDomain(url)
-        webView.visibility = View.VISIBLE
+        ensureWebView()
+        webView?.visibility = View.VISIBLE
         if (needsWrapper) {
             val safeUrl = TextUtils.htmlEncode(url)
             val wrapperHtml = """
@@ -1437,9 +1493,9 @@ class PlayerActivity : Activity() {
                 <iframe id="mframe" src="$safeUrl" allowfullscreen webkitallowfullscreen mozallowfullscreen allow="autoplay; fullscreen; picture-in-picture" referrerpolicy="origin"></iframe>
                 </body></html>
             """.trimIndent()
-            webView.loadDataWithBaseURL(effectiveRef, wrapperHtml, "text/html", "UTF-8", null)
+            webView?.loadDataWithBaseURL(effectiveRef, wrapperHtml, "text/html", "UTF-8", null)
         } else {
-            webView.loadUrl(url, mapOf("Referer" to effectiveRef))
+            webView?.loadUrl(url, mapOf("Referer" to effectiveRef))
         }
 
         showStartupCurtain("Menyiapkan $serverName…")
@@ -1580,8 +1636,8 @@ class PlayerActivity : Activity() {
     private fun prepareNativePlayerSurface() {
         hideStartupCurtainImmediate()
         try {
-            webView.stopLoading()
-            webView.visibility = View.GONE
+            webView?.stopLoading()
+            webView?.visibility = View.GONE
         } catch (_: Throwable) {}
         nativePlayerView?.let { pv ->
             pv.visibility = View.VISIBLE
@@ -1642,10 +1698,11 @@ class PlayerActivity : Activity() {
     }
 
     private fun dispatchCenterTapToWebView() {
+        val wv = webView ?: return
         if (hasControllableVideo || webTouchPassthrough || isFinishing || isDestroyed) return
         if (quickBarScroll.visibility == View.VISIBLE) return
-        val w = webView.width
-        val h = webView.height
+        val w = wv.width
+        val h = wv.height
         if (w < 100 || h < 100) return
         val cx = w / 2f
         val cy = h / 2f
@@ -1653,8 +1710,8 @@ class PlayerActivity : Activity() {
         try {
             val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0)
             val up = MotionEvent.obtain(now, now + 45L, MotionEvent.ACTION_UP, cx, cy, 0)
-            webView.dispatchTouchEvent(down)
-            webView.dispatchTouchEvent(up)
+            wv.dispatchTouchEvent(down)
+            wv.dispatchTouchEvent(up)
             down.recycle()
             up.recycle()
         } catch (_: Throwable) {}
@@ -1665,14 +1722,14 @@ class PlayerActivity : Activity() {
         if (enabled) {
             hideStartupCurtain()
             hideOsdNow()
-            webView.evaluateJavascript(AdBlockFilter.SHOW_WEB_CONTROLS_JS, null)
+            webView?.evaluateJavascript(AdBlockFilter.SHOW_WEB_CONTROLS_JS, null)
             exitWebTouchChip.visibility = View.VISIBLE
             showPrePlayChrome(5000L)
             showPill("Web Touch enabled — tap OSD Mode to return")
         } else {
             exitWebTouchChip.visibility = View.GONE
             if (hasControllableVideo) {
-                webView.evaluateJavascript(AdBlockFilter.HIDE_WEB_CONTROLS_JS, null)
+                webView?.evaluateJavascript(AdBlockFilter.HIDE_WEB_CONTROLS_JS, null)
                 hidePrePlayChromeNow()
                 showOsd()
             }
@@ -1748,6 +1805,11 @@ class PlayerActivity : Activity() {
         return MirrorSupport.isHydraxServer(srvName, srvUrl)
     }
 
+    private fun isCurrentServerNativeOnly(): Boolean {
+        val srvUrl = serverUrls.getOrNull(serverIndex).orEmpty()
+        return isCurrentServerHydrax() || MegaExtractor.isMegaUrl(srvUrl) || BloggerExtractor.isBloggerUrl(srvUrl)
+    }
+
     private fun releaseNativePlayer() {
         pendingSniffRunnable?.let { handler.removeCallbacks(it) }
         pendingSniffRunnable = null
@@ -1769,16 +1831,32 @@ class PlayerActivity : Activity() {
 
     private fun autoFailoverToNextServer(reason: String) {
         if (isFinishing || isDestroyed) return
-        val next = serverUrls.indices.firstOrNull { it !in triedServerIndices }
+        val curRes = MirrorSupport.resolutionScore(serverNames.getOrNull(serverIndex).orEmpty())
+        val next = serverUrls.indices
+            .filter { it !in triedServerIndices }
+            .minWithOrNull(
+                compareBy<Int>(
+                    { MirrorSupport.identify(serverUrls.getOrNull(it)).priority.coerceAtMost(2) },
+                    { idx ->
+                        if (curRes > 0) {
+                            val r = MirrorSupport.resolutionScore(serverNames.getOrNull(idx).orEmpty())
+                            if (r == curRes) 0 else if (r > 0) 1 else 2
+                        } else 0
+                    },
+                    { idx -> MirrorSupport.identify(serverUrls.getOrNull(idx)).priority },
+                    { it }
+                )
+            )
         if (next != null) {
             val nextName = serverNames.getOrNull(next) ?: "Server ${next + 1}"
+            android.util.Log.d("NontoninPlayer", "Failover: reason='$reason' from='${serverNames.getOrNull(serverIndex)}' to='$nextName'")
             showPill("$reason → pindah ke $nextName…")
             switchServerPreservePosition(next)
         } else {
             startupCurtain.visibility = View.VISIBLE
             startupStatusTv.text = "$reason. Coba muat ulang atau pilih server lain."
             startupFallbackRow.visibility = View.VISIBLE
-            startupShowWebBtn.visibility = if (isCurrentServerHydrax()) View.GONE else View.VISIBLE
+            startupShowWebBtn.visibility = if (isCurrentServerNativeOnly()) View.GONE else View.VISIBLE
             startupCurtain.animate().cancel()
             startupCurtain.alpha = 1f
             startupCurtain.bringToFront()
@@ -1810,9 +1888,9 @@ class PlayerActivity : Activity() {
 
             // Shut down hidden WebView immediately: zero ads, zero popups, huge RAM/CPU savings on TV!
             try {
-                webView.stopLoading()
-                webView.loadUrl("about:blank")
-                webView.visibility = View.GONE
+                webView?.stopLoading()
+                webView?.loadUrl("about:blank")
+                webView?.visibility = View.GONE
             } catch (_: Throwable) {}
 
             val pv = nativePlayerView ?: return
@@ -1843,10 +1921,29 @@ class PlayerActivity : Activity() {
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(15_000, 45_000, 1_500, 3_000)
                 .build()
+            val trackSelector = DefaultTrackSelector(this).apply {
+                val b = buildUponParameters()
+                    .setAllowVideoMixedMimeTypeAdaptiveness(false)
+                if (preferredQualityHeight > 0) {
+                    val maxW = (preferredQualityHeight * 16 / 9).coerceAtLeast(640)
+                    b.setMaxVideoSize(maxW, preferredQualityHeight)
+                    b.setMinVideoSize(0, (preferredQualityHeight * 0.85).toInt())
+                } else {
+                    // Cap Auto at 1080p for smooth Android TV decoding & fewer ABR spikes
+                    b.setMaxVideoSize(1920, 1080)
+                }
+                parameters = b.build()
+            }
             val player = ExoPlayer.Builder(this)
+                .setTrackSelector(trackSelector)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
                 .setLoadControl(loadControl)
                 .build()
+            triedVariantUrls.add(streamUrl)
+            android.util.Log.d(
+                "NontoninPlayer",
+                "ExoPlayer start srv='${serverNames.getOrNull(serverIndex)}' host='${try { java.net.URI(streamUrl).host } catch (_: Throwable) { "" }}' variants=${variants.size} prefH=$preferredQualityHeight"
+            )
             exoPlayer = player
             pv.player = player
             player.setPlaybackSpeed(speeds[speedIndex])
@@ -1886,14 +1983,42 @@ class PlayerActivity : Activity() {
                     updateStateUi(playing)
                 }
 
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                    if (exoPlayer !== player || videoSize.height <= 0) return
+                    val label = "${videoSize.width}x${videoSize.height}"
+                    if (label != lastLoggedVideoRes) {
+                        android.util.Log.d(
+                            "NontoninPlayer",
+                            "VideoSize srv='${serverNames.getOrNull(serverIndex)}' $lastLoggedVideoRes -> $label"
+                        )
+                        lastLoggedVideoRes = label
+                    }
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     if (exoPlayer !== player || isFinishing || isDestroyed) return
                     val resumeAt = maxOf(player.currentPosition, currentPosMs, resumePositionMs)
                     if (resumeAt > 10_000L) resumePositionMs = resumeAt
+                    android.util.Log.w(
+                        "NontoninPlayer",
+                        "ExoPlayer error srv='${serverNames.getOrNull(serverIndex)}' code=${error.errorCodeName} msg=${error.message}"
+                    )
+                    // Try any alternate progressive MP4 variant inside ExoPlayer first (e.g. Blogger 720p -> 360p)
+                    val altVariant = nativeStreamVariants.firstOrNull { it.url !in triedVariantUrls }
+                    if (altVariant != null) {
+                        triedVariantUrls.add(altVariant.url)
+                        lastNativeUrl = altVariant.url
+                        showPill("Mencoba kualitas ${altVariant.label}…")
+                        player.setMediaItem(buildNativeMediaItem(altVariant.url, nativeSubtitles))
+                        if (resumeAt > 10_000L) player.seekTo(resumeAt)
+                        player.prepare()
+                        player.playWhenReady = true
+                        return
+                    }
                     if (lastNativeEmbedKey.isNotBlank()) sniffCache.remove(lastNativeEmbedKey)
                     // If direct HTTP playcdn (.pict HLS) failed (e.g. Cloudflare/header mismatch), fall back once to WebView Lean Sniffer.
-                    // For HYDRAX, never depend on WebView: try alternate variant or fail over cleanly.
-                    if (!isCurrentServerHydrax() && directApiAttemptedForGen == loadGeneration && directFallbackDoneForGen != loadGeneration) {
+                    // For native-only servers (HYDRAX, MEGA, BLOGGER), never drop into WebView: retry or fail over cleanly!
+                    if (!isCurrentServerNativeOnly() && directApiAttemptedForGen == loadGeneration && directFallbackDoneForGen != loadGeneration) {
                         directFallbackDoneForGen = loadGeneration
                         val embedUrl = serverUrls.getOrNull(serverIndex).orEmpty()
                         val ref = serverReferers.getOrNull(serverIndex).orEmpty().ifBlank { "https://videonode.de/" }
@@ -1927,10 +2052,10 @@ class PlayerActivity : Activity() {
             player.playWhenReady = true
         } catch (t: Throwable) {
             releaseNativePlayer()
-            if (isCurrentServerHydrax()) {
-                autoFailoverToNextServer("Hydrax gagal diputar")
+            if (isCurrentServerNativeOnly()) {
+                autoFailoverToNextServer("${serverNames.getOrNull(serverIndex) ?: "Stream"} gagal diputar")
             } else {
-                webView.visibility = View.VISIBLE
+                webView?.visibility = View.VISIBLE
             }
         }
     }
@@ -2018,7 +2143,7 @@ class PlayerActivity : Activity() {
             return
         }
         val gen = loadGeneration
-        webView.evaluateJavascript(AdBlockFilter.POLL_PLAYER_STATE_JS) { raw ->
+        webView?.evaluateJavascript(AdBlockFilter.POLL_PLAYER_STATE_JS) { raw ->
             if (gen != loadGeneration) return@evaluateJavascript
             val jsonStr = decodeJsString(raw)
             if (jsonStr.isBlank()) return@evaluateJavascript
@@ -2059,9 +2184,9 @@ class PlayerActivity : Activity() {
                 hasControllableVideo = true
                 autoReloadCount = 0
                 handler.removeCallbacks(autoStartRetry)
-                webView.evaluateJavascript(AdBlockFilter.setPlaybackRateJs(speeds[speedIndex]), null)
+                webView?.evaluateJavascript(AdBlockFilter.setPlaybackRateJs(speeds[speedIndex]), null)
                 if (!webTouchPassthrough) {
-                    webView.evaluateJavascript(AdBlockFilter.HIDE_WEB_CONTROLS_JS, null)
+                    webView?.evaluateJavascript(AdBlockFilter.HIDE_WEB_CONTROLS_JS, null)
                     hidePrePlayChromeNow()
                     hideOsdNow()
                 }
@@ -2069,7 +2194,7 @@ class PlayerActivity : Activity() {
                     resumeSeekAttempts = 1
                     lastResumeSeekAt = System.currentTimeMillis()
                     val targetSec = resumePositionMs / 1000.0
-                    webView.evaluateJavascript(
+                    webView?.evaluateJavascript(
                         AdBlockFilter.seekToExactJs(targetSec, preservePlay = true),
                         null
                     )
@@ -2089,7 +2214,7 @@ class PlayerActivity : Activity() {
                 } else if (nowSeek - lastResumeSeekAt >= 1_200L) {
                     resumeSeekAttempts++
                     lastResumeSeekAt = nowSeek
-                    webView.evaluateJavascript(
+                    webView?.evaluateJavascript(
                         AdBlockFilter.seekToExactJs(resumePositionMs / 1000.0, preservePlay = true),
                         null
                     )
@@ -2180,7 +2305,7 @@ class PlayerActivity : Activity() {
         if (nativeActive && ep != null) {
             ep.setPlaybackSpeed(rate)
         } else {
-            webView.evaluateJavascript(AdBlockFilter.setPlaybackRateJs(rate), null)
+            webView?.evaluateJavascript(AdBlockFilter.setPlaybackRateJs(rate), null)
         }
         osdSpeedText.text = "${rate}x"
         updateStateUi(isVideoPlaying)
@@ -2284,7 +2409,7 @@ class PlayerActivity : Activity() {
         addBtn("Quality", R.drawable.ic_sliders) { openQualitySelector() }
 
         addBtn("Web Fullscreen", R.drawable.ic_fullscreen) {
-            webView.evaluateJavascript(AdBlockFilter.FORCE_FULLSCREEN_JS, null)
+            webView?.evaluateJavascript(AdBlockFilter.FORCE_FULLSCREEN_JS, null)
         }
 
         if (!UiStyle.isTv(this)) {
@@ -2381,11 +2506,16 @@ class PlayerActivity : Activity() {
             .setItems(labels) { _, which ->
                 val (_, tg, trackIdx) = sorted[which]
                 if (tg == null) {
+                    preferredQualityHeight = 0
                     ep.trackSelectionParameters = ep.trackSelectionParameters.buildUpon()
                         .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                        .setMaxVideoSize(1920, 1080)
+                        .setMinVideoSize(0, 0)
                         .build()
                     showPill("Quality: Auto")
                 } else {
+                    val chosenH = sorted[which].first.substringBefore("p").toIntOrNull() ?: 0
+                    preferredQualityHeight = chosenH
                     ep.trackSelectionParameters = ep.trackSelectionParameters.buildUpon()
                         .setOverrideForType(TrackSelectionOverride(tg, trackIdx))
                         .build()
@@ -2402,7 +2532,7 @@ class PlayerActivity : Activity() {
             openNativeQualitySelector()
             return
         }
-        webView.evaluateJavascript(AdBlockFilter.JW_GET_QUALITIES_JS) { raw ->
+        webView?.evaluateJavascript(AdBlockFilter.JW_GET_QUALITIES_JS) { raw ->
             val unquoted = decodeJsString(raw)
             if (unquoted.isNotBlank()) {
                 try {
@@ -2424,7 +2554,7 @@ class PlayerActivity : Activity() {
                             .setTitle("Video Quality")
                             .setItems(labels.toTypedArray()) { _, which ->
                                 val chosenIdx = indices[which]
-                                webView.evaluateJavascript(AdBlockFilter.jwSetQualityJs(chosenIdx), null)
+                                webView?.evaluateJavascript(AdBlockFilter.jwSetQualityJs(chosenIdx), null)
                             }
                             .setNegativeButton("Cancel", null)
                             .setOnDismissListener { if (osdOverlay.visibility == View.VISIBLE) showOsd() }
@@ -2499,7 +2629,7 @@ class PlayerActivity : Activity() {
         hideOsdNow()
         exitWebTouchChip.visibility = View.GONE
         showPrePlayChrome(4200L)
-        webView.loadUrl("about:blank")
+        webView?.loadUrl("about:blank")
 
         showPill("Loading E$nextNum…")
         Lk21Client.executor.execute {
@@ -2589,9 +2719,9 @@ class PlayerActivity : Activity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        val s = webView.settings
+    private fun setupWebView(wv: WebView) {
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        val s = wv.settings
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
         s.mediaPlaybackRequiresUserGesture = false
@@ -2604,9 +2734,9 @@ class PlayerActivity : Activity() {
         s.userAgentString = DESKTOP_UA
 
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
 
-        webView.webViewClient = object : WebViewClient() {
+        wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url?.toString() ?: return true
                 val scheme = request.url?.scheme?.lowercase() ?: ""
@@ -2746,7 +2876,7 @@ class PlayerActivity : Activity() {
             }
         }
 
-        webView.webChromeClient = object : WebChromeClient() {
+        wv.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
                 if (strictShieldOn) {
                     blockedCount++
@@ -2773,7 +2903,7 @@ class PlayerActivity : Activity() {
                     FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 )
                 fullscreenContainer.visibility = View.VISIBLE
-                webView.visibility = View.GONE
+                webView?.visibility = View.GONE
                 osdOverlay.bringToFront()
                 nextEpCard.bringToFront()
                 topBackBtn.bringToFront()
@@ -2891,7 +3021,7 @@ class PlayerActivity : Activity() {
         val v = customView ?: return
         fullscreenContainer.removeView(v)
         fullscreenContainer.visibility = View.GONE
-        webView.visibility = View.VISIBLE
+        webView?.visibility = View.VISIBLE
         customView = null
         try { customViewCallback?.onCustomViewHidden() } catch (_: Exception) {}
         customViewCallback = null
@@ -3062,7 +3192,7 @@ class PlayerActivity : Activity() {
 
     private fun injectTap(x: Float, y: Float) {
         val downTime = SystemClock.uptimeMillis()
-        val targetView: View = if (customView != null) fullscreenContainer else webView
+        val targetView: View = if (customView != null) fullscreenContainer else (webView ?: return)
         val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
         val up = MotionEvent.obtain(downTime, downTime + 45, MotionEvent.ACTION_UP, x, y, 0)
         targetView.dispatchTouchEvent(down)
@@ -3210,22 +3340,22 @@ class PlayerActivity : Activity() {
                             return true
                         }
                         val (sx, sy) = cursor.moveBy(0f, -step)
-                        if (sy != 0) webView.scrollBy(sx, sy)
+                        if (sy != 0) webView?.scrollBy(sx, sy)
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
                         val (sx, sy) = cursor.moveBy(0f, step)
-                        if (sy != 0) webView.scrollBy(sx, sy)
+                        if (sy != 0) webView?.scrollBy(sx, sy)
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
                         val (sx, sy) = cursor.moveBy(-step, 0f)
-                        if (sx != 0) webView.scrollBy(sx, sy)
+                        if (sx != 0) webView?.scrollBy(sx, sy)
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         val (sx, sy) = cursor.moveBy(step, 0f)
-                        if (sx != 0) webView.scrollBy(sx, sy)
+                        if (sx != 0) webView?.scrollBy(sx, sy)
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
@@ -3294,8 +3424,8 @@ class PlayerActivity : Activity() {
             DiscordPresenceClient.clearPresence()
             try { exoPlayer?.pause() } catch (_: Throwable) {}
             try {
-                webView.onPause()
-                webView.pauseTimers()
+                webView?.onPause()
+                webView?.pauseTimers()
             } catch (_: Exception) {}
         }
         super.onPause()
@@ -3317,8 +3447,8 @@ class PlayerActivity : Activity() {
         handler.removeCallbacks(startupFallbackRun)
         try { exoPlayer?.pause() } catch (_: Throwable) {}
         try {
-            webView.onPause()
-            webView.pauseTimers()
+            webView?.onPause()
+            webView?.pauseTimers()
         } catch (_: Exception) {}
         super.onStop()
     }
@@ -3331,8 +3461,8 @@ class PlayerActivity : Activity() {
         try {
             if (nativeActive && isVideoPlaying) exoPlayer?.play()
             if (!nativeActive) {
-                webView.resumeTimers()
-                webView.onResume()
+                webView?.resumeTimers()
+                webView?.onResume()
             }
         } catch (_: Exception) {}
         handler.removeCallbacks(statePoll)
@@ -3359,7 +3489,8 @@ class PlayerActivity : Activity() {
         handler.removeCallbacksAndMessages(null)
         hudOverlay.hideNow()
         releaseNativePlayer()
-        try { webView.destroy() } catch (_: Exception) {}
+        try { webView?.destroy() } catch (_: Exception) {}
+        webView = null
         super.onDestroy()
     }
 }

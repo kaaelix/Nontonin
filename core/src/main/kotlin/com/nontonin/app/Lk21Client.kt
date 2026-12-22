@@ -93,6 +93,8 @@ object Lk21Client {
         lastBlockedUrl = null
     }
 
+    fun currentUserAgent(): String = sessionUserAgent
+
     private fun cookieForUrl(rawUrl: String): String? {
         return try {
             val host = URI(rawUrl).host?.lowercase() ?: return null
@@ -1279,7 +1281,8 @@ object Lk21Client {
         val sourceLabel: String,
         val variants: List<StreamVariant> = emptyList(),
         val subtitles: List<SubtitleTrack> = emptyList(),
-        val r2Specs: Map<String, HydraxExtractor.R2SourceSpec> = emptyMap()
+        val r2Specs: Map<String, HydraxExtractor.R2SourceSpec> = emptyMap(),
+        val userAgent: String = ""
     )
 
     fun resolveDirectStream(embedUrl: String, referer: String = ""): DirectStream? {
@@ -1340,6 +1343,20 @@ object Lk21Client {
                     sourceLabel = "MP4 (Mega)"
                 )
             }
+        }
+
+        // Blogger video.g embed: pure-HTTP googlevideo.com progressive MP4 extractor (0% WebView!).
+        if (BloggerExtractor.isBloggerUrl(trimmed)) {
+            BloggerExtractor.resolve(trimmed, referer) { u, r ->
+                httpGet(u, referer = r)
+            }?.let { return it }
+        }
+
+        // Common direct-MP4 anime/file mirrors (PixelDrain, MP4Upload, YourUpload) — 0% WebView!
+        if (AnimeDirectExtractor.canExtract(trimmed)) {
+            AnimeDirectExtractor.resolve(trimmed, referer) { u, r ->
+                httpGet(u, referer = r)
+            }?.let { return it }
         }
 
         // HYDRAX / AbyssPlayer (abyssplayer.com / abyss.to / abysscdn.com / short.icu):
@@ -1527,8 +1544,11 @@ object Lk21Client {
         return WHITESPACE_RE.replace(decoded, " ").trim()
     }
 
+    private val HEX_ENTITY_RE = Regex("""&#x([0-9a-fA-F]{1,6});""")
+    private val DEC_ENTITY_RE = Regex("""&#(\d{1,7});""")
+
     private fun decodeEntities(s: String): String {
-        return s
+        var out = s
             .replace("&amp;", "&")
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
@@ -1539,6 +1559,19 @@ object Lk21Client {
             .replace("&nbsp;", " ")
             .replace("&#8217;", "'")
             .replace("&#8211;", "-")
+        if (out.indexOf("&#x", ignoreCase = true) >= 0) {
+            out = HEX_ENTITY_RE.replace(out) { m ->
+                val cp = m.groupValues[1].toIntOrNull(16)
+                if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+            }
+        }
+        if (out.indexOf("&#") >= 0) {
+            out = DEC_ENTITY_RE.replace(out) { m ->
+                val cp = m.groupValues[1].toIntOrNull(10)
+                if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+            }
+        }
+        return out
     }
 
     fun resolveUrl(base: String, rel: String): String {
