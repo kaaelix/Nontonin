@@ -10,6 +10,8 @@ import java.util.concurrent.TimeUnit
 object AnimasuClient {
     const val BASE_URL = "https://animasu.dog"
     @Volatile private var resolvedBaseUrl: String = BASE_URL
+    /** Optional platform hook returning [romajiTitle, englishTitle] aliases (via Worker Kitsu/AniList) when direct search misses. */
+    @Volatile var aliasResolver: ((query: String) -> List<String>)? = null
     private const val CATALOG_TTL_MS = 5 * 60_000L
     private const val DETAIL_TTL_MS = 10 * 60_000L
     private const val GENRES_TTL_MS = 30 * 60_000L
@@ -274,9 +276,34 @@ object AnimasuClient {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
         val p = page.coerceAtLeast(1)
+        val cacheKey = "ani:search:${q.lowercase()}:$p"
+        getCached<List<MovieItem>>(cacheKey)?.let { if (it.isNotEmpty()) return it }
         val enc = URLEncoder.encode(q, "UTF-8")
         val url = if (p == 1) "$resolvedBaseUrl/?s=$enc" else "$resolvedBaseUrl/page/$p/?s=$enc"
-        return fetchCatalog("ani:search:${q.lowercase()}:$p", url)
+        val direct = fetchCatalog(cacheKey, url)
+        if (direct.isNotEmpty() || p != 1 || q.length < 3) return direct
+
+        // Fallback: English anime titles (e.g. "Tune In to the Midnight Heart") miss on Animasu
+        // because Animasu indexes by Japanese romaji ("Mayonaka Heart Tune").
+        val resolver = aliasResolver ?: return direct
+        val aliases = try {
+            resolver(q)
+                .map { it.trim() }
+                .filter { it.length >= 2 && !it.equals(q, ignoreCase = true) }
+                .distinctBy { it.lowercase() }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        for (alias in aliases) {
+            val aEnc = URLEncoder.encode(alias, "UTF-8")
+            val found = fetchCatalog("ani:search:${alias.lowercase()}:1", "$resolvedBaseUrl/?s=$aEnc")
+            if (found.isNotEmpty()) {
+                NontoninPlatform.logD("AnimasuClient", "Alias search '$q' -> '$alias' (${found.size} results)")
+                putCached(cacheKey, found, CATALOG_TTL_MS)
+                return found
+            }
+        }
+        return direct
     }
 
     fun fetchDetail(url: String): MovieDetail? {

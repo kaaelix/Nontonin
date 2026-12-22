@@ -33,6 +33,12 @@ fun Lk21Client.init(context: Context) {
     NontoninPlatform.onClearNetworkCache = { DohNetwork.clearCache() }
     NontoninPlatform.onInvalidateHost = { host -> DohNetwork.invalidate(host) }
     AniListClient.proxyBaseUrl = AppSettings.DEFAULT_TMDB_PROXY_BASE.removeSuffix("/3").trimEnd('/')
+    AnimasuClient.aliasResolver = { q ->
+        val res = AniListClient.fetchResult(q)
+        if (res != null) {
+            listOf(res.romajiTitle, res.englishTitle).filter { it.isNotBlank() }.distinct()
+        } else emptyList()
+    }
 
     configure(
         nextMode = AppSettings.apiMode(context),

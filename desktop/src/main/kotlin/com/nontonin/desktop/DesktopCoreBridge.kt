@@ -1,9 +1,12 @@
 package com.nontonin.desktop
 
+import com.nontonin.app.AnimasuClient
 import com.nontonin.app.Lk21Client
 import com.nontonin.app.NontoninPlatform
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URLEncoder
 
 /**
  * Desktop JVM adapter wiring `:core` (`Lk21Client`, `AnimasuClient`, `MirrorSupport`,
@@ -38,6 +41,32 @@ object DesktopCoreBridge {
             nextApi = "",
             nextToken = ""
         )
+
+        AnimasuClient.aliasResolver = { q ->
+            var conn: HttpURLConnection? = null
+            try {
+                val enc = URLEncoder.encode(q, "UTF-8")
+                conn = (URI("https://nontonin.sera.ai.id/anilist?q=$enc").toURL().openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 4_000
+                    readTimeout = 5_000
+                    setRequestProperty("Accept", "application/json")
+                }
+                if (conn.responseCode !in 200..299) emptyList()
+                else {
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val t = JSONObject(body).optJSONObject("data")?.optJSONObject("Media")?.optJSONObject("title")
+                    listOf(
+                        t?.optString("romaji").orEmpty().takeIf { it != "null" }.orEmpty(),
+                        t?.optString("english").orEmpty().takeIf { it != "null" }.orEmpty()
+                    ).filter { it.isNotBlank() }.distinct()
+                }
+            } catch (_: Throwable) {
+                emptyList()
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }
 
         // Hydrate saved WebKit2 cookies + User-Agent so Cloudflare cf_clearance matches the exact UA on startup!
         val savedUa = DesktopVerifyStore.getUserAgent().ifBlank { null }
