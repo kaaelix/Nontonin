@@ -33,7 +33,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "Nontonin"
-            packageVersion = "1.0.0"
+            packageVersion = "2.0.0"
             description = "Nontonin Desktop"
             vendor = "Kaaelix"
             includeAllModules = true

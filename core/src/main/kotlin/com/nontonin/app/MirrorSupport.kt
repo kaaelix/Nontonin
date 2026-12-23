@@ -34,7 +34,7 @@ object MirrorSupport {
             MirrorInfo("gdrive", "Google Drive", 1, wrapInIframe = false),
         Regex("""desustream|otakudesu|kuramanime|samehadaku|anoboy|acefile""", RegexOption.IGNORE_CASE) to
             MirrorInfo("desustream", "DesuStream", 1, wrapInIframe = true),
-        Regex("""streamwish|swdyu|wishonly|wishfast|strwish|sfastwish|awish|dwish|mwish""", RegexOption.IGNORE_CASE) to
+        Regex("""streamwish|swdyu|wishonly|wishfast|strwish|sfastwish|awish|dwish|mwish|hgcloud|hglink|hgplaycdn|hglamioz|niramirus|playnixes|audinifer|vibuxer|dhcplay|cybervynx|gradehgplus|hlswish|playerwish|hailindihg|jodwish|iplayerhls|ghbrisk|swhoi""", RegexOption.IGNORE_CASE) to
             MirrorInfo("streamwish", "StreamWish", 1, wrapInIframe = true),
         Regex("""vidhide|filelions|ryderjet|dhtpre""", RegexOption.IGNORE_CASE) to
             MirrorInfo("vidhide", "VidHide", 1, wrapInIframe = true),
@@ -44,18 +44,18 @@ object MirrorSupport {
             MirrorInfo("mp4upload", "MP4Upload", 1, wrapInIframe = true, preferOwnReferer = true),
         Regex("""yourupload\.com|yucache""", RegexOption.IGNORE_CASE) to
             MirrorInfo("yourupload", "YourUpload", 2, wrapInIframe = true, preferOwnReferer = true),
-        Regex("""dood|d0000d|d000d|ds2play|dooood|myvidplay|vidply""", RegexOption.IGNORE_CASE) to
-            MirrorInfo("dood", "DoodStream", 2, wrapInIframe = true),
+        Regex("""dood|d0000d|d000d|ds2play|dooood|myvidplay|my3cloud|vide0\.net|vvide0|do7go|vidply|dooodster|playmogo""", RegexOption.IGNORE_CASE) to
+            MirrorInfo("dood", "DoodStream", 3, wrapInIframe = false, preferOwnReferer = true),
         Regex("""mixdrop|mdfx9dc8n|mxdrop|mixdrp""", RegexOption.IGNORE_CASE) to
             MirrorInfo("mixdrop", "MixDrop", 2, wrapInIframe = true),
-        Regex("""streamtape|strtape|shavetape|stapewithadblock""", RegexOption.IGNORE_CASE) to
+        Regex("""streamtape|strtape|shavetape|tapepops|stapewithadblock""", RegexOption.IGNORE_CASE) to
             MirrorInfo("streamtape", "Streamtape", 2, wrapInIframe = true),
         Regex("""voe\.sx|voe-unblock|launchreliant|nathanfromsubject""", RegexOption.IGNORE_CASE) to
-            MirrorInfo("voe", "VOE", 2, wrapInIframe = true),
+            MirrorInfo("voe", "VOE", 0, wrapInIframe = true),
         Regex("""lulustream|luluvdo|luluvid""", RegexOption.IGNORE_CASE) to
             MirrorInfo("lulustream", "LuluStream", 2, wrapInIframe = true),
-        Regex("""earnvids|movearnpre|dingtezuni|minochinos""", RegexOption.IGNORE_CASE) to
-            MirrorInfo("earnvids", "EarnVids", 2, wrapInIframe = true),
+        Regex("""morencius|peytonepre|vidhide(?:plus|pre|pro|hub|vip)?|callistanise|earnvids|movearnpre|dingtezuni|minochinos|filelions""", RegexOption.IGNORE_CASE) to
+            MirrorInfo("earnvids", "VidHide", 0, wrapInIframe = true),
         Regex("""vidmoly\.(to|me)""", RegexOption.IGNORE_CASE) to
             MirrorInfo("vidmoly", "VidMoly", 2, wrapInIframe = true),
         Regex("""ok\.ru|odnoklassniki""", RegexOption.IGNORE_CASE) to

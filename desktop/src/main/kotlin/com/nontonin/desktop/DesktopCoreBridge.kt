@@ -1,6 +1,7 @@
 package com.nontonin.desktop
 
 import com.nontonin.app.AnimasuClient
+import com.nontonin.app.IdMoviesClient
 import com.nontonin.app.Lk21Client
 import com.nontonin.app.NontoninPlatform
 import org.json.JSONObject
@@ -42,6 +43,7 @@ object DesktopCoreBridge {
             nextToken = ""
         )
 
+        IdMoviesClient.proxyBaseUrl = "https://nontonin.sera.ai.id"
         AnimasuClient.aliasResolver = { q ->
             var conn: HttpURLConnection? = null
             try {

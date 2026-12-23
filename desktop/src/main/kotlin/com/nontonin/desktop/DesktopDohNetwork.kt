@@ -22,7 +22,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
- * Pure-JVM DNS-over-HTTPS (Cloudflare 1.1.1.1 -> 1.0.0.1 -> Google 8.8.8.8) + loopback
+ * Pure-JVM DNS-over-HTTPS (AdGuard dns.adguard.com -> dns.adguard-dns.com -> Google 8.8.8.8) + loopback
  * HTTP/CONNECT proxy for Nontonin Desktop, matching Android `DohNetwork.kt` so catalog and
  * mirror requests don't depend on ISP DNS filtering (e.g. internetbaik).
  */
@@ -30,8 +30,8 @@ object DesktopDohNetwork {
     private data class DnsEntry(val ips: List<InetAddress>, val expiresAt: Long)
 
     private val ENDPOINTS = listOf(
-        "https://1.1.1.1/dns-query?name=%s&type=A",
-        "https://1.0.0.1/dns-query?name=%s&type=A",
+        "https://dns.adguard.com/resolve?name=%s&type=A",
+        "https://dns.adguard-dns.com/resolve?name=%s&type=A",
         "https://8.8.8.8/resolve?name=%s&type=A"
     )
     private val IPV4_RE = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")

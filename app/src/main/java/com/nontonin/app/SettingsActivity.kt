@@ -255,11 +255,11 @@ class SettingsActivity : Activity() {
             addDivider(box)
 
             val dohKeys = arrayOf(
-                DohNetwork.PROVIDER_CLOUDFLARE,
+                DohNetwork.PROVIDER_ADGUARD,
                 DohNetwork.PROVIDER_GOOGLE,
                 DohNetwork.PROVIDER_OFF
             )
-            val dohLabels = arrayOf("Cloudflare (1.1.1.1)", "Google (8.8.8.8)", "Mati (DNS Sistem)")
+            val dohLabels = arrayOf("AdGuard (dns.adguard.com)", "Google (8.8.8.8)", "Mati (DNS Sistem)")
             val curDohIdx = dohKeys.indexOf(AppSettings.dohProvider(this)).coerceAtLeast(0)
             addValueRow(
                 box,

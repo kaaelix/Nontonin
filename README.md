@@ -13,7 +13,7 @@ Aplikasi nonton film, series, dan anime buat Desktop, Android TV, dan HP Android
 
 ## Install
 
-Download installer dari halaman [Releases](https://github.com/kaaelix/Nontonin/releases/tag/v1.0.0).
+Download installer dari halaman [Releases](https://github.com/kaaelix/Nontonin/releases/tag/v2.0.0).
 
 **HP Android**
 Install file `.apk` lalu izinkan sumber tidak dikenal kalau diminta. Ikon langsung muncul di layar home.
@@ -22,7 +22,7 @@ Install file `.apk` lalu izinkan sumber tidak dikenal kalau diminta. Ikon langsu
 Kirim file `.apk` ke TV (pakai Send Files to TV atau flashdisk), install lewat file manager. Bisa juga lewat ADB:
 ```bash
 adb connect <IP_TV>:5555
-adb install -r Nontonin-1.0.0.apk
+adb install -r Nontonin-2.0.0.apk
 ```
 Kalau belum tampil di depan, geser ke menu Aplikasi lalu pindahkan ke favorit.
 
@@ -34,6 +34,6 @@ Buka file `.dmg` lalu tarik Nontonin ke folder Applications. Setelah itu muncul 
 
 **Linux**
 ```bash
-sudo dpkg -i nontonin_1.0.0_amd64.deb
+sudo dpkg -i nontonin_2.0.0_amd64.deb
 ```
 Shortcut otomatis masuk ke menu aplikasi.

@@ -1,6 +1,7 @@
 package com.nontonin.desktop
 
 import com.nontonin.app.AnimasuClient
+import com.nontonin.app.IdMoviesClient
 import com.nontonin.app.Lk21Client
 import com.nontonin.app.MovieItem
 import com.nontonin.app.SnapAnyTrailerClient
@@ -604,11 +605,21 @@ object NontoninDesktopApi {
             quality = m.quality.orEmpty()
         )
 
-    private data class CatSpec(val title: String, val path: String, val seriesMode: Boolean)
+    private data class CatSpec(
+        val title: String,
+        val path: String,
+        val seriesMode: Boolean,
+        val idSort: String = "",
+        val idGenre: String = ""
+    )
 
     private val desktopCategorySpecs = listOf(
+        CatSpec("Horror Indonesia", "", false, idSort = "popular", idGenre = "horror"),
         CatSpec("Film Action", "/genre/action", false),
+        CatSpec("Drama Indonesia", "", false, idSort = "popular", idGenre = "drama"),
         CatSpec("Horror & Thriller", "/genre/horror", false),
+        CatSpec("Action Indonesia", "", false, idSort = "popular", idGenre = "action"),
+        CatSpec("Film Indonesia Top Rating", "", false, idSort = "rating"),
         CatSpec("Drama Korea", "/country/south-korea", true),
         CatSpec("Film Jepang", "/country/japan", false),
         CatSpec("Komedi", "/genre/comedy", false),
@@ -632,17 +643,23 @@ object NontoninDesktopApi {
         var coreLatest = emptyList<MovieItem>()
         var coreSeries = emptyList<MovieItem>()
         var coreAnime = emptyList<MovieItem>()
+        var coreIndoPop = emptyList<MovieItem>()
         val catMap = java.util.concurrent.ConcurrentHashMap<String, List<DesktopMediaItem>>()
-        val latch = java.util.concurrent.CountDownLatch(5 + desktopCategorySpecs.size)
+        val latch = java.util.concurrent.CountDownLatch(6 + desktopCategorySpecs.size)
         Lk21Client.executor.execute { try { coreFeatured = Lk21Client.fetchFeatured() } finally { latch.countDown() } }
         Lk21Client.executor.execute { try { corePopular = Lk21Client.fetchPopular(1) } finally { latch.countDown() } }
         Lk21Client.executor.execute { try { coreLatest = Lk21Client.fetchLatest(1) } finally { latch.countDown() } }
         Lk21Client.executor.execute { try { coreSeries = Lk21Client.fetchSeriesPopular(1) } finally { latch.countDown() } }
         Lk21Client.executor.execute { try { coreAnime = AnimasuClient.fetchPopular(1) } finally { latch.countDown() } }
+        Lk21Client.executor.execute { try { coreIndoPop = IdMoviesClient.fetchIndonesia(1, "popular") } finally { latch.countDown() } }
         for (spec in desktopCategorySpecs) {
             Lk21Client.executor.execute {
                 try {
-                    val rows = Lk21Client.fetchByPath(spec.path, 1, seriesMode = spec.seriesMode)
+                    val rows = if (spec.idSort.isNotEmpty() || spec.idGenre.isNotEmpty()) {
+                        IdMoviesClient.fetchIndonesia(1, spec.idSort.ifBlank { "popular" }, spec.idGenre)
+                    } else {
+                        Lk21Client.fetchByPath(spec.path, 1, seriesMode = spec.seriesMode)
+                    }
                     if (rows.isNotEmpty()) catMap[spec.title] = rows.take(20).map { fromCoreMovie(it) }
                 } catch (_: Throwable) {} finally { latch.countDown() }
             }
@@ -679,7 +696,7 @@ object NontoninDesktopApi {
             val topSeries = coreSeries.take(10).map { fromCoreMovie(it) }
             val latestMovies = coreLatest.map { fromCoreMovie(it) }
             val animeList = coreAnime.map { fromCoreMovie(it, forceAnime = true) }
-            val indonesian = emptyList<DesktopMediaItem>()
+            val indonesian = coreIndoPop.take(10).map { fromCoreMovie(it) }
             val categories = desktopCategorySpecs.mapNotNull { spec ->
                 catMap[spec.title]?.takeIf { it.isNotEmpty() }?.let { spec.title to it }
             }
@@ -781,12 +798,34 @@ object NontoninDesktopApi {
         }
         when (tab) {
             DesktopTab.MOVIES -> {
-                val core = try { Lk21Client.fetchPopular(p).map { fromCoreMovie(it) } } catch (_: Throwable) { emptyList() }
-                core.ifEmpty { fetchCatalog("/trending/movie/week?language=en-US&page=$p", isSeries = false) }
+                val global = try { Lk21Client.fetchPopular(p).map { fromCoreMovie(it) } } catch (_: Throwable) { emptyList() }
+                val indo = try { IdMoviesClient.fetchIndonesia(p, "popular").map { fromCoreMovie(it) } } catch (_: Throwable) { emptyList() }
+                val merged = if (global.isEmpty()) indo else if (indo.isEmpty()) global else {
+                    // Balanced 50:50 interleave (1 Indonesia, 1 Global, ...)
+                    val out = ArrayList<DesktopMediaItem>(global.size + indo.size)
+                    val maxLen = maxOf(global.size, indo.size)
+                    for (i in 0 until maxLen) {
+                        indo.getOrNull(i)?.let { out.add(it) }
+                        global.getOrNull(i)?.let { out.add(it) }
+                    }
+                    out
+                }
+                merged.ifEmpty { fetchCatalog("/trending/movie/week?language=en-US&page=$p", isSeries = false) }
             }
             DesktopTab.SERIES -> {
-                val core = try { Lk21Client.fetchSeriesPopular(p).map { fromCoreMovie(it) } } catch (_: Throwable) { emptyList() }
-                core.ifEmpty { fetchCatalog("/trending/tv/week?language=en-US&page=$p", isSeries = true) }
+                val global = try { Lk21Client.fetchSeriesPopular(p).map { fromCoreMovie(it) } } catch (_: Throwable) { emptyList() }
+                val indo = try { IdMoviesClient.fetchIndonesiaSeries(p, "popular").map { fromCoreMovie(it) } } catch (_: Throwable) { emptyList() }
+                val merged = if (global.isEmpty()) indo else if (indo.isEmpty()) global else {
+                    // Balanced 50:50 interleave (1 Indonesia, 1 Global, ...)
+                    val out = ArrayList<DesktopMediaItem>(global.size + indo.size)
+                    val maxLen = maxOf(global.size, indo.size)
+                    for (i in 0 until maxLen) {
+                        indo.getOrNull(i)?.let { out.add(it) }
+                        global.getOrNull(i)?.let { out.add(it) }
+                    }
+                    out
+                }
+                merged.ifEmpty { fetchCatalog("/trending/tv/week?language=en-US&page=$p", isSeries = true) }
             }
             DesktopTab.ANIME -> {
                 val core = try { AnimasuClient.fetchPopular(p).map { fromCoreMovie(it, forceAnime = true) } } catch (_: Throwable) { emptyList() }

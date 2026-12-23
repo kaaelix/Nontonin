@@ -709,23 +709,93 @@ object Lk21Client {
         if (q.isEmpty()) return emptyList()
         var lkItems = emptyList<MovieItem>()
         var aniItems = emptyList<MovieItem>()
-        val latch = CountDownLatch(2)
+        var idResult = IdMoviesClient.SearchResult(emptyList())
+        val latch = CountDownLatch(3)
         executor.execute {
             try { lkItems = search(q, page) } finally { latch.countDown() }
         }
         executor.execute {
             try { aniItems = AnimasuClient.search(q, page) } finally { latch.countDown() }
         }
+        executor.execute {
+            try { idResult = IdMoviesClient.searchSmart(q, page) } finally { latch.countDown() }
+        }
         latch.await(12, TimeUnit.SECONDS)
-        if (aniItems.isEmpty()) return lkItems
-        if (lkItems.isEmpty()) return aniItems
 
-        val merged = ArrayList<MovieItem>(lkItems.size + aniItems.size)
+        // Smart typo & actor/director expansion (e.g. "Joko answar" -> "Pengepungan di Bukit Duri", "Siksa Kubur", ...)
+        // Automatically queries LK21 + Animasu for exact titles suggested by the Worker TMDB resolver!
+        val extraLk = ArrayList<MovieItem>()
+        val extraAni = ArrayList<MovieItem>()
+        fun normTitle(s: String): String =
+            s.lowercase().replace(Regex("""\(\d{4}\)"""), "").replace(Regex("""[^a-z0-9\s]"""), " ").replace(Regex("""\s+"""), " ").trim()
+        fun matchesTarget(target: String, candidate: String): Boolean {
+            val tn = normTitle(target)
+            val cn = normTitle(candidate)
+            if (tn.length < 2 || cn.length < 2) return false
+            if (cn.contains(tn) || tn.contains(cn)) return true
+            val tToks = tn.split(" ").filter { it.length >= 3 }
+            if (tToks.isEmpty()) return false
+            val cToks = cn.split(" ").toSet()
+            val matched = tToks.count { tok -> tok in cToks || cToks.any { it.contains(tok) } }
+            return matched.toFloat() / tToks.size >= 0.6f
+        }
+        if (page == 1 && idResult.suggestedTitles.isNotEmpty() &&
+            (lkItems.size < 4 || idResult.personName.isNotEmpty() || idResult.correctedQuery.isNotEmpty())
+        ) {
+            val expLimit = if (idResult.personName.isNotEmpty()) 8 else 4
+            val targets = idResult.suggestedTitles
+                .filter { !it.equals(q, ignoreCase = true) }
+                .take(expLimit)
+            if (targets.isNotEmpty()) {
+                val expLatch = CountDownLatch(targets.size * 2)
+                for (t in targets) {
+                    executor.execute {
+                        try {
+                            val hits = search(t, 1).filter { matchesTarget(t, it.title) }
+                            synchronized(extraLk) { extraLk.addAll(hits.take(3)) }
+                        } catch (_: Throwable) {} finally { expLatch.countDown() }
+                    }
+                    executor.execute {
+                        try {
+                            val hits = AnimasuClient.search(t, 1).filter { matchesTarget(t, it.title) }
+                            synchronized(extraAni) { extraAni.addAll(hits.take(2)) }
+                        } catch (_: Throwable) {} finally { expLatch.countDown() }
+                    }
+                }
+                expLatch.await(8, TimeUnit.SECONDS)
+            }
+        }
+
+        // When searching a person (e.g. "Joko Anwar"), drop unrelated raw LK21/Animasu hits that match neither the person nor any suggested credit!
+        val relevantTargets = if (idResult.personName.isNotEmpty()) {
+            listOf(idResult.personName) + idResult.suggestedTitles
+        } else emptyList()
+        val filteredLk = if (relevantTargets.isNotEmpty()) {
+            lkItems.filter { it -> relevantTargets.any { tgt -> matchesTarget(tgt, it.title) } }
+        } else lkItems
+        val filteredAni = if (relevantTargets.isNotEmpty()) {
+            aniItems.filter { it -> relevantTargets.any { tgt -> matchesTarget(tgt, it.title) } }
+        } else aniItems
+
+        val allLk = (filteredLk + extraLk).distinctBy { it.link }
+        val allId = idResult.items.distinctBy { it.link }
+        val allAni = (filteredAni + extraAni).distinctBy { it.link }
+
+        val merged = ArrayList<MovieItem>(allLk.size + allId.size + allAni.size)
         val seen = HashSet<String>()
-        val maxLen = maxOf(lkItems.size, aniItems.size)
+        val seenTitleKey = HashSet<String>()
+        fun addDedup(it: MovieItem) {
+            if (!seen.add(it.link)) return
+            val tKey = it.title.lowercase().replace(Regex("""\(\d{4}\)"""), "").replace(Regex("""[^a-z0-9]"""), "")
+            val dedupKey = "${if (it.isSeries) "S" else "M"}:$tKey"
+            if (tKey.length >= 4 && !seenTitleKey.add(dedupKey)) return
+            merged.add(it)
+        }
+        val maxLen = maxOf(allLk.size, allId.size, allAni.size)
         for (i in 0 until maxLen) {
-            lkItems.getOrNull(i)?.let { if (seen.add(it.link)) merged.add(it) }
-            aniItems.getOrNull(i)?.let { if (seen.add(it.link)) merged.add(it) }
+            allLk.getOrNull(i)?.let(::addDedup)
+            allId.getOrNull(i)?.let(::addDedup)
+            allAni.getOrNull(i)?.let(::addDedup)
         }
         return merged
     }
@@ -738,6 +808,9 @@ object Lk21Client {
     fun fetchDetail(rawUrl: String): MovieDetail? {
         if (AnimasuClient.isAnimasuUrl(rawUrl)) {
             return AnimasuClient.fetchDetail(rawUrl)
+        }
+        if (IdMoviesClient.isIdMovieUrl(rawUrl)) {
+            return IdMoviesClient.fetchDetail(rawUrl)
         }
         val key = "detail:$rawUrl"
         getCached<MovieDetail>(key)?.let { return it }
@@ -850,6 +923,9 @@ object Lk21Client {
     fun fetchEpisodePlayers(episodeUrl: String): List<PlayerServer> {
         if (AnimasuClient.isAnimasuUrl(episodeUrl)) {
             return AnimasuClient.fetchEpisodePlayers(episodeUrl)
+        }
+        if (IdMoviesClient.isIdEpisodeUrl(episodeUrl)) {
+            return IdMoviesClient.fetchEpisodePlayers(episodeUrl)
         }
         val key = "ep:$episodeUrl"
         getCached<List<PlayerServer>>(key)?.let { return it }
@@ -1355,6 +1431,22 @@ object Lk21Client {
         // Common direct-MP4 anime/file mirrors (PixelDrain, MP4Upload, YourUpload) — 0% WebView!
         if (AnimeDirectExtractor.canExtract(trimmed)) {
             AnimeDirectExtractor.resolve(trimmed, referer) { u, r ->
+                httpGet(u, referer = r)
+            }?.let { return it }
+        }
+
+        // Streamtape (MP4) & VOE (HLS/MP4) — pure-HTTP client-side extraction (0% WebView!)
+        if (StreamtapeVoeExtractor.canExtract(trimmed)) {
+            StreamtapeVoeExtractor.resolve(
+                rawUrl = trimmed,
+                referer = referer,
+                fetcher = { u, r -> httpGet(u, referer = r) }
+            )?.let { return it }
+        }
+
+        // VidHide / EarnVids packed-JS embeds (morencius, peytonepre, vidhidepre, vidhideplus, callistanise) — 0% WebView!
+        if (PackedJsExtractor.canExtract(trimmed)) {
+            PackedJsExtractor.resolve(trimmed, referer) { u, r ->
                 httpGet(u, referer = r)
             }?.let { return it }
         }

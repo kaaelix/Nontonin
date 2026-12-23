@@ -174,21 +174,44 @@ class CloudflareVerifyActivity : Activity() {
         checkRunnable?.let { handler.removeCallbacks(it) }
         val r = Runnable {
             if (isFinishing || isDestroyed || verified) return@Runnable
-            webView.evaluateJavascript("document.title + '|||' + (document.body ? document.body.innerHTML.length : 0)") { raw ->
-                val text = raw?.trim('"') ?: ""
-                val parts = text.split("|||")
-                val title = parts.getOrNull(0)?.lowercase() ?: ""
-                val len = parts.getOrNull(1)?.toIntOrNull() ?: 0
-                val isChallenge = title.contains("just a moment") ||
-                    title.contains("attention required") ||
-                    title.contains("checking your browser")
-                val cookie = try { CookieManager.getInstance().getCookie(currentUrl) ?: "" } catch (_: Throwable) { "" }
+            webView.evaluateJavascript(AdBlockFilter.CHECK_CAPTCHA_OR_ERROR_JS) { raw ->
+                val clean = raw?.trim()?.let {
+                    if (it.startsWith("\"") && it.endsWith("\"")) {
+                        it.substring(1, it.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
+                    } else it
+                }.orEmpty()
+                val obj = try { org.json.JSONObject(clean) } catch (_: Throwable) { null }
+                val st = obj?.optString("state") ?: "OK"
+                val cap = obj?.optString("captcha").orEmpty()
+                if (st == "CAPTCHA") {
+                    val label = when (cap) {
+                        "turnstile" -> "Cloudflare Turnstile"
+                        "recaptcha" -> "Google reCAPTCHA"
+                        "hcaptcha" -> "hCaptcha"
+                        else -> "Cloudflare"
+                    }
+                    val hint = if (UiStyle.isTv(this@CloudflareVerifyActivity)) " (pakai D-pad & OK)" else ""
+                    statusView.text = "Selesaikan verifikasi $label di bawah$hint."
+                    scheduleVerificationCheck(currentUrl)
+                    return@evaluateJavascript
+                }
+                webView.evaluateJavascript("document.title + '|||' + (document.body ? document.body.innerHTML.length : 0)") { raw2 ->
+                    val text = raw2?.trim('"') ?: ""
+                    val parts = text.split("|||")
+                    val title = parts.getOrNull(0)?.lowercase() ?: ""
+                    val len = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                    val isChallenge = title.contains("just a moment") ||
+                        title.contains("attention required") ||
+                        title.contains("checking your browser")
+                    val cookie = try { CookieManager.getInstance().getCookie(currentUrl) ?: "" } catch (_: Throwable) { "" }
 
-                if (!isChallenge && len > 2500) {
-                    statusView.text = "Terverifikasi! Menyimpan sesi…"
-                    saveSessionAndFinish(force = false, finalUrl = currentUrl, cookie = cookie)
-                } else if (isChallenge) {
-                    statusView.text = "Silakan centang verifikasi Cloudflare di bawah."
+                    if (!isChallenge && len > 2500) {
+                        statusView.text = "Terverifikasi! Menyimpan sesi…"
+                        saveSessionAndFinish(force = false, finalUrl = currentUrl, cookie = cookie)
+                    } else {
+                        if (isChallenge) statusView.text = "Silakan centang verifikasi Cloudflare di bawah."
+                        scheduleVerificationCheck(currentUrl)
+                    }
                 }
             }
         }

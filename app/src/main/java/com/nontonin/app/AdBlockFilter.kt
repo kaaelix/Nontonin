@@ -19,10 +19,34 @@ object AdBlockFilter {
         "dtscout.com", "realsrv.com", "popunder.net", "admaven.com", "pubfuture.com", "yandex.ru",
         "decafeligiblyhad.com", "pixel.morphify.net", "googletagmanager.com", "google-analytics.com",
         "doubleverify.com", "scorecardresearch.com",
+        // Common DoodStream / mirror popunder & banner ad networks
+        "magsrv.com", "pemsrv.com", "exdynsrv.com", "adxad.com", "wpushsdk.com", "push-sdk.com",
+        "rtmark.net", "opoxv.com", "whoursie.com", "iclickcdn.com", "bebi.com", "plugrush.com",
+        "acint.net", "adtng.com", "adspyglass.com", "adxprts.com", "boudja.com", "cobalten.com",
+        "deloton.com", "eklps.com", "etahub.com", "fpctra.com", "gleeze.com", "hoptip.com",
+        "jdoqocy.com", "nativeads.com", "onclickmax.com", "onclickperformance.com", "onclickpredictiv.com",
+        "outpush.com", "popmyads.com", "pushance.com", "pushcrew.com", "pushub.net", "pxf.io",
+        "revenuehits.com", "smartadserver.com", "superonclick.com", "trafficforce.com", "trafficpen.com",
+        "upskittyan.com", "vntsm.com", "whos.amung.us", "wigetmedia.com", "winads.net", "wpadmngr.com",
+        "yllix.com", "1xbet.com", "melbet.com", "mostbet.com", "parimatch.com", "betway.com", "888starz.bet",
+        "clcktrck.com", "directrev.com", "propeller-tracking.com", "popunder.ru", "clickaine.com",
+        // Exact DoodStream / my3cloud ad & popunder script domains
+        "sxlzbz.com", "ozotypealisp.com", "antsyunboned.com", "d2pf0ys5xus6n.cloudfront.net",
+        "dnhfi5nn2dt67.cloudfront.net", "blockadsnot.com", "kqulinyfwbkyef.com", "xdnvxrlyylv.com",
         // Donation / promo / floating banner hosts
         "saweria.co", "trakteer.id", "sociabuzz.com", "ko-fi.com", "buymeacoffee.com", "paypal.me",
         "ads.assetsy.de", "banner.assetsy.de", "iklan.assetsy.de", "promo.assetsy.de", "s.assetsy.de"
     )
+
+    fun isCaptchaUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val low = url.lowercase()
+        return low.contains("challenges.cloudflare.com") ||
+            low.contains("google.com/recaptcha") ||
+            low.contains("recaptcha.net") ||
+            low.contains("gstatic.com/recaptcha") ||
+            low.contains("hcaptcha.com")
+    }
 
     fun isBlockedAdHost(host: String?): Boolean {
         if (host.isNullOrBlank()) return false
@@ -78,10 +102,10 @@ object AdBlockFilter {
             ].join(',') + '{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;height:0!important;max-height:0!important;overflow:hidden!important;}';
 
             var BANNER_TEXT_RE = /\b(donasi|diosnisasi|donate|saweria|trakteer|sociabuzz|ko-fi|buy\s*me\s*a\s*coffee|dukung\s*kami|support\s*server|bantu\s*server|slot\s*gacor|judi\s*online|deposit\s*pulsa|gabung\s*telegram|join\s*telegram|link\s*alternatif|pasang\s*iklan|tutup\s*iklan)\b/i;
-            var RESUME_MODAL_RE = /(lanjutkan\s*(menonton|pemutaran|dari)?|ingin\s*melanjutkan|continue\s*watching|resume\s*(watching|playback)?|terakhir\s*(kali|ditonton)|posisi\s*terakhir|mulai\s*dari\s*(awal|menit)|mulai\s*ulang|start\s*over|restart\s*video|would\s*you\s*like\s*to\s*resume)/i;
-            var RESUME_YES_RE = /^(lanjutkan(\s+menonton)?|lanjut|resume(\s+watching)?|continue(\s+watching)?|ya|yes|ok|putar\s+lagi)$/i;
-            var RESUME_NO_RE = /^(mulai\s*dari\s*awal|dari\s*awal|mulai\s*ulang|putar\s*ulang|start\s*over|restart|tidak|no|batal|cancel|tutup|close)$/i;
-            var PLAYER_ERR_RE = /(gagal\s*memuat\s*video|silah?kan\s*muat\s*ulang|failed\s*to\s*load\s*video|error\s*loading\s*(media|video|stream)|network\s*error.*reload)/i;
+            var RESUME_MODAL_RE = /(lanjutkan\s*(menonton|pemutaran|dari)?|ingin\s*melanjutkan|continue\s*watching|resume\s*(playing|watching|playback)?|welcome\s*back|you\s*left\s*off\s*at|terakhir\s*(kali|ditonton)|posisi\s*terakhir|mulai\s*dari\s*(awal|menit)|mulai\s*ulang|start\s*over|restart\s*video|would\s*you\s*like\s*to\s*resume)/i;
+            var RESUME_YES_RE = /^(lanjutkan(\s+menonton)?|lanjut|resume(\s+watching|\s+playing)?|continue(\s+watching)?|ya|yes[!,.\s]*(please)?|ok|putar\s+lagi)$/i;
+            var RESUME_NO_RE = /^(mulai\s*dari\s*awal|dari\s*awal|mulai\s*ulang|putar\s*ulang|start\s*over|restart|tidak|no[!,.\s]*(thanks|thank\s*you)?|batal|cancel|tutup|close)$/i;
+            var PLAYER_ERR_RE = /(gagal\s*memuat\s*video|silah?kan\s*muat\s*ulang|failed\s*to\s*load\s*video|error\s*loading\s*(media|video|stream)|network\s*error[!.\s]*please\s*reload|video\s*not\s*found|file\s*not\s*found|file\s*(?:was|has\s*been)\s*(?:deleted|removed)|could\s*not\s*be\s*found|oops!\s*sorry)/i;
             var RELOAD_BTN_RE = /^(muat\s*ulang|coba\s*lagi|reload|retry|refresh|ulangi)$/i;
 
             function detectAndRetryPlayerError(root) {
@@ -131,7 +155,8 @@ object AdBlockFilter {
                   var cls = ((box.className || '') + ' ' + (box.id || '')).toLowerCase();
                   var isDialogLike = tag === 'dialog' || box.getAttribute('role') === 'dialog' ||
                     st.position === 'fixed' || st.position === 'absolute' ||
-                    /modal|resume|continue|dialog|popup|overlay|prompt|auto-playback|nextup/.test(cls);
+                    /modal|resume|continue|dialog|popup|overlay|prompt|auto-playback|nextup|swal/.test(cls) ||
+                    /(welcome\s*back|left\s*off\s*at|would\s*you\s*like\s*to\s*resume)/i.test(txt);
                   if (!isDialogLike) continue;
                   var btns = box.querySelectorAll('button, [role="button"], a, div[class*="btn" i], span[class*="btn" i]');
                   var targetBtn = null;
@@ -151,6 +176,17 @@ object AdBlockFilter {
                     box.__mResumeHandled = true;
                     try { chosen.click(); clicked = true; } catch(e) {}
                     try { box.style.setProperty('display', 'none', 'important'); box.style.setProperty('pointer-events', 'none', 'important'); } catch(e) {}
+                    try {
+                      // Also hide dimmed parent backdrop modal (e.g. DoodStream / Video.js / SweetAlert resume popup)
+                      var p = box.parentElement;
+                      if (p && !hasPlayerMedia(p) && p.tagName && p.tagName.toLowerCase() !== 'body' && p.tagName.toLowerCase() !== 'html') {
+                        var pt = (p.innerText || '').trim();
+                        if (pt.length <= 380 && RESUME_MODAL_RE.test(pt)) {
+                          p.style.setProperty('display', 'none', 'important');
+                          p.style.setProperty('pointer-events', 'none', 'important');
+                        }
+                      }
+                    } catch(e) {}
                   } else if (st.position === 'fixed' || st.position === 'absolute') {
                     box.__mResumeHandled = true;
                     try { box.style.setProperty('display', 'none', 'important'); box.style.setProperty('pointer-events', 'none', 'important'); } catch(e) {}
@@ -169,10 +205,10 @@ object AdBlockFilter {
               if (tag === 'video' || tag === 'canvas' || tag === 'html' || tag === 'body') return true;
               if (tag === 'iframe') {
                 var s = (el.getAttribute('src') || el.getAttribute('data-src') || '').toLowerCase();
-                if (/playcdn|videonode|mfw09|abyss|hydrax|blogger|streamwish|swdyu|wishonly|vidhide|filelions|filemoon|dood|ds2play|mixdrop|streamtape|voe|mp4upload|yourupload|desustream|pixeldrain|ok\.ru|vk\.com|dailymotion|rumble|lulustream|earnvids|vidmoly|vidoza|upstream|sendvid|sibnet|streamlare|gdrive|drive\.google|mega\.nz|f16px|turbovid|player|embed|stream/.test(s)) return true;
+                if (/challenges\.cloudflare\.com|recaptcha|hcaptcha|playcdn|videonode|mfw09|abyss|hydrax|blogger|streamwish|swdyu|wishonly|vidhide|filelions|filemoon|dood|ds2play|my3cloud|myvidplay|vide0|mixdrop|streamtape|voe|mp4upload|yourupload|desustream|pixeldrain|ok\.ru|vk\.com|dailymotion|rumble|lulustream|earnvids|vidmoly|vidoza|upstream|sendvid|sibnet|streamlare|gdrive|drive\.google|mega\.nz|f16px|turbovid|player|embed|stream/.test(s)) return true;
                 return false;
               }
-              return !!(el.querySelector && el.querySelector('video, canvas'));
+              return !!(el.querySelector && el.querySelector('video, canvas, iframe[src*="challenges.cloudflare.com"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], .cf-turnstile, .g-recaptcha, .h-captcha, #turnstile-container'));
             }
 
             function injectBannerCss(root) {
@@ -209,10 +245,12 @@ object AdBlockFilter {
                   }
                 } catch(e) {}
               });
-              // Remove floating/fixed/marquee donation & promo text banners (never touches <video>)
+              // Remove floating/fixed/marquee donation & promo text banners + transparent click-hijack popunder overlays (never touches <video> or CAPTCHA!)
               root.querySelectorAll('div, section, aside, p, span, header, footer, table').forEach(function(el) {
                 try {
                   if (hasPlayerMedia(el)) return;
+                  var clsId = ((el.className || '') + ' ' + (el.id || '')).toLowerCase();
+                  if (/turnstile|recaptcha|hcaptcha|vjs-/.test(clsId)) return;
                   var st = window.getComputedStyle(el);
                   var isFloat = (st.position === 'fixed' || st.position === 'absolute' || st.position === 'sticky');
                   if (!isFloat) return;
@@ -220,9 +258,27 @@ object AdBlockFilter {
                   if (txt.length > 0 && txt.length < 280 && BANNER_TEXT_RE.test(txt)) {
                     el.style.setProperty('display', 'none', 'important');
                     el.remove();
+                    return;
+                  }
+                  var z = parseInt(st.zIndex || '0', 10) || 0;
+                  var op = parseFloat(st.opacity || '1');
+                  var vw = window.innerWidth || 0;
+                  var vh = window.innerHeight || 0;
+                  if (vw > 100 && vh > 100 && el.offsetWidth > vw * 0.65 && el.offsetHeight > vh * 0.65) {
+                    if ((op <= 0.05 || (txt.length === 0 && z >= 999)) && st.pointerEvents !== 'none') {
+                      el.style.setProperty('pointer-events', 'none', 'important');
+                      el.style.setProperty('display', 'none', 'important');
+                    }
                   }
                 } catch(e) {}
               });
+              // Neutralize window.open popunders cleanly once per page
+              try {
+                if (!window.__nontoninNoPop) {
+                  window.__nontoninNoPop = true;
+                  window.open = function() { return null; };
+                }
+              } catch(e) {}
               dismissResumeDialogs(root);
               detectAndRetryPlayerError(root);
             }
@@ -454,6 +510,66 @@ object AdBlockFilter {
             }
           }
           clear(document);
+        })();
+    """
+
+    const val CHECK_CAPTCHA_OR_ERROR_JS = """
+        (function() {
+          try {
+            var title = (document.title || '').toLowerCase();
+            // ONLY inspect visible rendered innerText (never textContent, which leaks <script> error templates!).
+            var txt = (document.body && typeof document.body.innerText === 'string') ? document.body.innerText : '';
+            var lowTxt = txt.toLowerCase().trim();
+            var hasActiveVideo = false;
+            try {
+              var vCheck = document.querySelector('video');
+              if (vCheck && ((vCheck.readyState || 0) >= 2 || (vCheck.currentTime || 0) > 0 || (vCheck.duration || 0) > 0)) {
+                hasActiveVideo = true;
+              }
+            } catch(e) {}
+            if (!hasActiveVideo && (title.length > 0 || (lowTxt.length > 0 && lowTxt.length < 4000))) {
+              var combinedErr = (title + ' ' + (lowTxt.length < 4000 ? lowTxt : '')).trim();
+              if (document.querySelector('.not_found, img[src*="no_video"]') ||
+                  /(video\s*not\s*found|file\s*not\s*found|video\s*you\s*are\s*looking\s*for\s*is\s*not\s*found|is\s*not\s*found|file\s*(?:was|has\s*been)\s*(?:deleted|removed)|the\s*file\s*you\s*were\s*looking\s*for\s*could\s*not\s*be\s*found|this\s*video\s*(?:has\s*been|is)\s*(?:removed|deleted|unavailable)|oops!\s*sorry|404\s*not\s*found|^\s*not\s*found\b)/.test(combinedErr)) {
+                return JSON.stringify({ state: 'NOT_FOUND', captcha: '' });
+              }
+              if (/(network\s*error[!.\s]*please\s*reload|error\s*loading\s*(?:media|video|stream)|failed\s*to\s*load\s*video|gagal\s*memuat\s*video)/.test(combinedErr)) {
+                return JSON.stringify({ state: 'NETWORK_ERROR', captcha: '' });
+              }
+            }
+            function isVisible(el) {
+              if (!el) return false;
+              var st = window.getComputedStyle(el);
+              if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.05) return false;
+              var r = el.getBoundingClientRect();
+              return r.width > 12 && r.height > 12;
+            }
+            // Check Cloudflare interstitial
+            if (title.indexOf('just a moment') >= 0 || title.indexOf('attention required') >= 0 || title.indexOf('checking your browser') >= 0) {
+              return JSON.stringify({ state: 'CAPTCHA', captcha: 'cf' });
+            }
+            // Check Cloudflare Turnstile (unsolved only!) — including DoodStream's .captcha-player wrapper once revealed
+            var tsEl = document.querySelector('#turnstile-container, .cf-turnstile, .captcha-player, iframe[src*="challenges.cloudflare.com"]');
+            var tsResp = document.querySelector('input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]');
+            if (tsEl && isVisible(tsEl) && !(tsResp && tsResp.value && tsResp.value.length > 10)) {
+              return JSON.stringify({ state: 'CAPTCHA', captcha: 'turnstile' });
+            }
+            // Check Google reCAPTCHA (unsolved only!)
+            var rcEl = document.querySelector('.g-recaptcha, iframe[src*="google.com/recaptcha/api2/anchor"], iframe[src*="recaptcha.net/recaptcha/api2/anchor"]');
+            var rcResp = document.querySelector('textarea[name="g-recaptcha-response"], input[name="g-recaptcha-response"]');
+            if (rcEl && isVisible(rcEl) && !(rcResp && rcResp.value && rcResp.value.length > 10)) {
+              return JSON.stringify({ state: 'CAPTCHA', captcha: 'recaptcha' });
+            }
+            // Check hCaptcha (unsolved only!)
+            var hcEl = document.querySelector('.h-captcha, iframe[src*="hcaptcha.com/captcha"]');
+            var hcResp = document.querySelector('textarea[name="h-captcha-response"], input[name="h-captcha-response"]');
+            if (hcEl && isVisible(hcEl) && !(hcResp && hcResp.value && hcResp.value.length > 10)) {
+              return JSON.stringify({ state: 'CAPTCHA', captcha: 'hcaptcha' });
+            }
+            return JSON.stringify({ state: 'OK', captcha: '' });
+          } catch(e) {
+            return JSON.stringify({ state: 'OK', captcha: '' });
+          }
         })();
     """
 

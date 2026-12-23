@@ -33,13 +33,13 @@ import java.util.zip.GZIPInputStream
  * and WebView embed/video requests while preserving full TLS SNI & cert checks.
  */
 object DohNetwork {
-    const val PROVIDER_CLOUDFLARE = "cloudflare"
+    const val PROVIDER_ADGUARD = "adguard"
     const val PROVIDER_GOOGLE = "google"
     const val PROVIDER_OFF = "off"
 
     private data class DnsEntry(val ips: List<InetAddress>, val expiresAt: Long)
 
-    @Volatile private var provider: String = PROVIDER_CLOUDFLARE
+    @Volatile private var provider: String = PROVIDER_ADGUARD
     @Volatile private var webProxyEnabled: Boolean = true
     @Volatile private var proxyPort: Int = 0
     @Volatile private var serverSocket: ServerSocket? = null
@@ -76,7 +76,7 @@ object DohNetwork {
         val normalized = when (providerMode.lowercase()) {
             PROVIDER_GOOGLE -> PROVIDER_GOOGLE
             PROVIDER_OFF -> PROVIDER_OFF
-            else -> PROVIDER_CLOUDFLARE
+            else -> PROVIDER_ADGUARD
         }
         val changed = (provider != normalized)
         provider = normalized
@@ -151,15 +151,13 @@ object DohNetwork {
         }
 
         val endpoints = when (provider) {
+            PROVIDER_ADGUARD -> listOf(
+                "https://dns.adguard.com/resolve?name=%s&type=A",
+                "https://dns.adguard-dns.com/resolve?name=%s&type=A"
+            )
             PROVIDER_GOOGLE -> listOf(
                 "https://8.8.8.8/resolve?name=%s&type=A",
-                "https://8.8.4.4/resolve?name=%s&type=A",
-                "https://1.1.1.1/dns-query?name=%s&type=A"
-            )
-            PROVIDER_CLOUDFLARE -> listOf(
-                "https://1.1.1.1/dns-query?name=%s&type=A",
-                "https://1.0.0.1/dns-query?name=%s&type=A",
-                "https://8.8.8.8/resolve?name=%s&type=A"
+                "https://8.8.4.4/resolve?name=%s&type=A"
             )
             else -> emptyList()
         }

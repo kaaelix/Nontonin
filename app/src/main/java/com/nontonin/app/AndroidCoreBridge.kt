@@ -29,10 +29,18 @@ fun Lk21Client.init(context: Context) {
         if (!AndroidWebCookies.active) ""
         else try { CookieManager.getInstance().getCookie(rawUrl).orEmpty() } catch (_: Throwable) { "" }
     }
-    NontoninPlatform.connectionOpener = { rawUrl -> DohNetwork.openConnection(rawUrl) }
+    CronetNetwork.init(context)
+    NontoninPlatform.connectionOpener = { rawUrl ->
+        if (rawUrl.contains("streamtape.", ignoreCase = true)) {
+            CronetNetwork.openConnection(rawUrl) ?: DohNetwork.openConnection(rawUrl)
+        } else {
+            DohNetwork.openConnection(rawUrl)
+        }
+    }
     NontoninPlatform.onClearNetworkCache = { DohNetwork.clearCache() }
     NontoninPlatform.onInvalidateHost = { host -> DohNetwork.invalidate(host) }
     AniListClient.proxyBaseUrl = AppSettings.DEFAULT_TMDB_PROXY_BASE.removeSuffix("/3").trimEnd('/')
+    IdMoviesClient.proxyBaseUrl = AppSettings.DEFAULT_TMDB_PROXY_BASE.removeSuffix("/3").trimEnd('/')
     AnimasuClient.aliasResolver = { q ->
         val res = AniListClient.fetchResult(q)
         if (res != null) {

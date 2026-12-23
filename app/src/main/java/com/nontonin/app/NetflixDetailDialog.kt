@@ -56,6 +56,7 @@ class NetflixDetailDialog(
     private var resume: WatchRecord? = null
     private var blockedUrl: String = ""
     private var selectedServer = 0
+    private var userPickedServer = false
     private var selectedSeason = ""
     private var selectedEpPage = 0
     private var epPageInitializedFor = ""
@@ -348,7 +349,8 @@ class NetflixDetailDialog(
             }
             renderCtas(loading = false)
             renderBody()
-            if (tmdbMeta == null) fetchTmdbAsync()
+            // Skip redundant client TMDB request for idmovie:// since Worker /id-movie/detail already bundles TMDB meta!
+        if (tmdbMeta == null && !IdMoviesClient.isIdMovieUrl(item.link)) fetchTmdbAsync()
             maybeFetchRelatedAnimeSeasons(cachedDetail.title.ifBlank { item.title })
         } else {
             renderCtas(loading = true)
@@ -704,8 +706,22 @@ class NetflixDetailDialog(
                     } else {
                         seasonKeys.firstOrNull().orEmpty()
                     }
-                    if (!d.poster.isNullOrBlank() && tmdbMeta?.backdropUrl.isNullOrBlank()) {
+                    if (d.backdropUrl.isNotBlank() || d.logoUrl.isNotBlank() || d.tmdbId > 0) {
+                        val bundled = TmdbMeta(
+                            backdropUrl = d.backdropUrl,
+                            youtubeKey = d.trailerYoutubeKey,
+                            overview = d.synopsis,
+                            rating = d.tmdbRating,
+                            logoUrl = d.logoUrl,
+                            tmdbId = d.tmdbId
+                        )
+                        tmdbMeta = bundled
+                        applyTmdbHeroArt(bundled)
+                    } else if (!d.poster.isNullOrBlank() && tmdbMeta?.backdropUrl.isNullOrBlank()) {
                         PosterLoader.load(d.poster, rightPoster)
+                    }
+                    if (tmdbMeta == null && IdMoviesClient.isIdMovieUrl(item.link)) {
+                        fetchTmdbAsync()
                     }
                 }
                 renderCtas(loading = false)
@@ -731,7 +747,9 @@ class NetflixDetailDialog(
                                 val cur = detail ?: return@post
                                 if (cur.players.isEmpty()) {
                                     detail = cur.copy(players = fetchedPlayers)
-                                    selectedServer = defaultServerIndex(fetchedPlayers, resume)
+                                    if (!userPickedServer) {
+                                        selectedServer = defaultServerIndex(fetchedPlayers, resume)
+                                    }
                                     renderBody()
                                 }
                             }
@@ -741,7 +759,8 @@ class NetflixDetailDialog(
             }
         }
 
-        if (tmdbMeta == null) fetchTmdbAsync()
+        // Skip redundant client TMDB request for idmovie:// since Worker /id-movie/detail already bundles TMDB meta!
+        if (tmdbMeta == null && !IdMoviesClient.isIdMovieUrl(item.link)) fetchTmdbAsync()
     }
 
     private fun currentEpisodes(): List<EpisodeItem> =
@@ -758,6 +777,9 @@ class NetflixDetailDialog(
         }
     }
 
+    private fun cleanSeasonNum(raw: String): String =
+        raw.trim().replace(Regex("""^season\s*""", RegexOption.IGNORE_CASE), "").trim()
+
     private fun renderCtas(loading: Boolean) {
         ctaRow.removeAllViews()
         val d = detail
@@ -773,7 +795,8 @@ class NetflixDetailDialog(
             loading -> "Memuat…"
             hasSavedEp -> {
                 val epNo = eps[resumeIdx].episodeNo.takeIf { it > 0 } ?: (resumeIdx + 1)
-                val sPrefix = if (selectedSeason.isNotBlank()) "S$selectedSeason " else ""
+                val sNum = cleanSeasonNum(selectedSeason)
+                val sPrefix = if (sNum.isNotBlank()) "S$sNum " else ""
                 val tSuffix = if (posMs > 10_000L) " · ${NetflixMotion.formatClock(posMs)}" else ""
                 "Resume ${sPrefix}E$epNo$tSuffix"
             }
@@ -786,14 +809,21 @@ class NetflixDetailDialog(
         }
         playBtn.isEnabled = d != null && !loading
         playBtn.alpha = if (playBtn.isEnabled) 1f else 0.55f
+        if (hasResume && !loading && isCompactMode) {
+            playBtn.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
         ctaRow.addView(playBtn)
 
         if (hasResume && !loading) {
-            ctaRow.addView(spaceW(dp(10)))
+            ctaRow.addView(spaceW(dp(8)))
             lateinit var startOverBtn: LinearLayout
             startOverBtn = buildPillBtn("Start Over", R.drawable.ic_restart, "#22FFFFFF", "#FFFFFF", "#FFFFFF") {
                 launchPlay(targetIdx, restart = true, triggerView = startOverBtn)
             }
+            startOverBtn.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
             ctaRow.addView(startOverBtn)
         }
 
@@ -999,6 +1029,7 @@ class NetflixDetailDialog(
                     setOnClickListener {
                         NetflixMotion.bounceClick(this) {
                             selectedServer = idx
+                            userPickedServer = true
                             renderBody()
                         }
                     }
@@ -1178,7 +1209,7 @@ class NetflixDetailDialog(
             bodyContainer.addView(epHeader)
 
             // Season chips (when multiple seasons exist in same item OR explicit Season > 1)
-            if (seasonKeys.size > 1 || (seasonKeys.size == 1 && seasonKeys[0] != "1")) {
+            if (seasonKeys.size > 1 || (seasonKeys.size == 1 && cleanSeasonNum(seasonKeys[0]) != "1")) {
                 val sScroll = HorizontalScrollView(activity).apply {
                     isHorizontalScrollBarEnabled = false
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -1188,9 +1219,10 @@ class NetflixDetailDialog(
                 val sRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
                 for (sk in seasonKeys) {
                     val active = sk == selectedSeason
+                    val sNum = cleanSeasonNum(sk)
                     val chip = TextView(activity).apply {
                         tag = "season_$sk"
-                        text = "Season $sk"
+                        text = if (sNum.isNotBlank()) "Season $sNum" else sk
                         setTextColor(if (active) Color.BLACK else Color.WHITE)
                         textSize = 12f
                         typeface = UiStyle.fontBody(activity, 700)
@@ -1486,7 +1518,7 @@ class NetflixDetailDialog(
                     ellipsize = TextUtils.TruncateAt.END
                 })
                 col.addView(TextView(activity).apply {
-                    text = if (selectedSeason.isNotBlank()) "Season $selectedSeason · Episode $epNum" else "Episode $epNum"
+                    text = cleanSeasonNum(selectedSeason).let { if (it.isNotBlank()) "Season $it · Episode $epNum" else "Episode $epNum" }
                     setTextColor(Color.parseColor("#A1A1AA"))
                     textSize = 12f
                     typeface = UiStyle.fontBody(activity, 500)
@@ -1717,21 +1749,24 @@ class NetflixDetailDialog(
         val btn = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(9), dp(20), dp(9))
+            setPadding(dp(14), dp(9), dp(16), dp(9))
             setOnClickListener { NetflixMotion.bounceClick(this, onClick) }
         }
         if (iconRes != 0) {
             btn.addView(ImageView(activity).apply {
                 setImageResource(iconRes)
                 setColorFilter(Color.parseColor(inkHex))
-                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(7) }
+                layoutParams = LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(6) }
             })
         }
         btn.addView(TextView(activity).apply {
             text = label
             setTextColor(Color.parseColor(inkHex))
-            textSize = 13.5f
+            textSize = 13f
             typeface = UiStyle.fontBody(activity, 700)
+            maxLines = 1
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
         })
         NetflixMotion.attachTvFocus(
             btn,

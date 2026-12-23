@@ -687,9 +687,20 @@ fun NontoninDesktopApp(
                                 )
                             }
                         }
+                        if (data.indonesian.isNotEmpty()) {
+                            item(key = "top_indonesia") {
+                                Spacer(Modifier.height(18.dp))
+                                DesktopTop10Row(
+                                    title = "Top 10 Film di Indonesia",
+                                    items = data.indonesian,
+                                    onCardClick = { openDetail(it) },
+                                    onPlayClick = { playMedia(it) }
+                                )
+                            }
+                        }
                         if (data.topTrending.isNotEmpty()) {
                             item(key = "top_trending") {
-                                Spacer(Modifier.height(18.dp))
+                                Spacer(Modifier.height(if (data.indonesian.isNotEmpty()) 26.dp else 18.dp))
                                 DesktopTop10Row(
                                     title = "Top 10 Trending",
                                     items = data.topTrending,

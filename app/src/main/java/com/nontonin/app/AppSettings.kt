@@ -181,8 +181,8 @@ object AppSettings {
     }
 
     fun dohProvider(context: Context): String =
-        prefs(context).getString(KEY_DOH_PROVIDER, DohNetwork.PROVIDER_CLOUDFLARE)
-            ?: DohNetwork.PROVIDER_CLOUDFLARE
+        prefs(context).getString(KEY_DOH_PROVIDER, DohNetwork.PROVIDER_ADGUARD)
+            ?: DohNetwork.PROVIDER_ADGUARD
 
     fun setDohProvider(context: Context, provider: String) {
         prefs(context).edit().putString(KEY_DOH_PROVIDER, provider).apply()

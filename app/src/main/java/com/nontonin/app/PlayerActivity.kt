@@ -88,7 +88,8 @@ class PlayerActivity : Activity() {
             val expiresAt: Long,
             val variants: List<Lk21Client.StreamVariant> = emptyList(),
             val subtitles: List<Lk21Client.SubtitleTrack> = emptyList(),
-            val r2Specs: Map<String, HydraxExtractor.R2SourceSpec> = emptyMap()
+            val r2Specs: Map<String, HydraxExtractor.R2SourceSpec> = emptyMap(),
+            val mimeType: String = ""
         )
 
         private const val SNIFF_CACHE_TTL_MS = 15 * 60_000L
@@ -118,7 +119,9 @@ class PlayerActivity : Activity() {
     @Volatile private var directFallbackDoneForGen = -1
     private var pendingSniffRunnable: Runnable? = null
     private var nativeReconnectRetries = 0
+    private var nativeStartupWatchdogRun: Runnable? = null
     private val triedServerIndices = HashSet<Int>()
+    private val notFoundServerIndices = HashSet<Int>()
     private var lastNativeUrl = ""
     private var lastNativeEmbedKey = ""
     private var lastNativeHeaders: Map<String, String> = emptyMap()
@@ -208,6 +211,10 @@ class PlayerActivity : Activity() {
     // Player runtime state
     private var hasControllableVideo = false
     private var webTouchPassthrough = false
+    private var captchaActive = false
+    private var currentCaptchaType = ""
+    private var lastCaptchaCheckAt = 0L
+    private var netErrorReloadedForGen = -1
     private var isVideoPlaying = false
     private var isBuffering = false
     private var stallHintShown = false
@@ -289,10 +296,16 @@ class PlayerActivity : Activity() {
         }
     }
     private val startupFallbackRun = Runnable {
-        if (!hasControllableVideo && !webTouchPassthrough && !isFinishing && !isDestroyed) {
+        if (!hasControllableVideo && !webTouchPassthrough && !captchaActive && !isFinishing && !isDestroyed) {
+            val curIsDood = MirrorSupport.identify(serverUrls.getOrNull(serverIndex)).key == "dood"
             val hasUntried = serverUrls.indices.any { it !in triedServerIndices }
-            if (hasUntried && !nativeActive) {
+            if (hasUntried && !nativeActive && !curIsDood) {
                 autoFailoverToNextServer("Server lambat")
+                return@Runnable
+            }
+            if (curIsDood) {
+                // Keep user on the selected DoodStream server so Turnstile / slow loading never jumps to a dead mirror!
+                hideStartupCurtain()
                 return@Runnable
             }
             startupStatusTv.text = "Server lambat merespons. Coba ganti server atau buka layar manual."
@@ -305,26 +318,27 @@ class PlayerActivity : Activity() {
     }
     private val autoStartRetry = object : Runnable {
         override fun run() {
-            if (hasControllableVideo || webTouchPassthrough || isFinishing || isDestroyed) return
-            if (autoStartAttempts >= 8) return
+            if (hasControllableVideo || webTouchPassthrough || captchaActive || isFinishing || isDestroyed) return
+            if (autoStartAttempts >= 14) return
             autoStartAttempts++
             if (::startupStatusTv.isInitialized) {
                 startupStatusTv.text = when {
                     autoStartAttempts <= 2 -> "Menyiapkan player…"
-                    autoStartAttempts <= 5 -> "Memulai pemutaran otomatis…"
+                    autoStartAttempts <= 6 -> "Memulai pemutaran otomatis…"
                     else -> "Menghubungkan stream…"
                 }
             }
             webView?.evaluateJavascript(AdBlockFilter.ANTI_POPUP_JS, null)
             webView?.evaluateJavascript(AdBlockFilter.AUTO_START_PLAY_JS) { raw ->
                 val res = decodeJsString(raw)
-                if (res != "PLAYING" && !hasControllableVideo && !webTouchPassthrough && !isFinishing && !isDestroyed) {
-                    // Trusted center tap unlocks strict autoplay & stubborn CAST/P2P/HYDRAX center play buttons early!
-                    if (autoStartAttempts == 1 || autoStartAttempts == 3 || autoStartAttempts == 5) {
+                if (res != "PLAYING" && !hasControllableVideo && !webTouchPassthrough && !captchaActive && !isFinishing && !isDestroyed) {
+                    // Trusted center tap unlocks strict autoplay & stubborn Video.js/CAST/P2P/HYDRAX play buttons!
+                    // Delay first tap slightly so CAPTCHA/NOT_FOUND detection runs first and never taps over a Turnstile box.
+                    if (autoStartAttempts == 2 || autoStartAttempts == 4 || autoStartAttempts == 7 || autoStartAttempts == 10) {
                         dispatchCenterTapToWebView()
                     }
-                    if (autoStartAttempts < 8) {
-                        val delay = (450L + autoStartAttempts * 200L).coerceAtMost(1700L)
+                    if (autoStartAttempts < 14) {
+                        val delay = (450L + autoStartAttempts * 180L).coerceAtMost(1600L)
                         handler.postDelayed(this, delay)
                     }
                 }
@@ -368,7 +382,10 @@ class PlayerActivity : Activity() {
         mediaTitle = intent.getStringExtra("mediaTitle") ?: movieTitle
         mediaThumb = intent.getStringExtra("thumbnail") ?: ""
         isSeries = intent.getBooleanExtra("isSeries", false)
-        seasonKey = intent.getStringExtra("seasonKey") ?: ""
+        seasonKey = (intent.getStringExtra("seasonKey") ?: "")
+            .trim()
+            .replace(Regex("""^season\s*""", RegexOption.IGNORE_CASE), "")
+            .trim()
         episodeNo = intent.getIntExtra("episodeNo", 0)
         episodeTitle = intent.getStringExtra("episodeTitle") ?: ""
         episodeUrl = intent.getStringExtra("episodeUrl") ?: ""
@@ -1263,6 +1280,9 @@ class PlayerActivity : Activity() {
 
         hasControllableVideo = false
         webTouchPassthrough = false
+        captchaActive = false
+        currentCaptchaType = ""
+        lastCaptchaCheckAt = 0L
         isVideoPlaying = false
         isBuffering = false
         stallHintShown = false
@@ -1289,7 +1309,7 @@ class PlayerActivity : Activity() {
         val isHydrax = MirrorSupport.isHydraxServer(serverName, url)
         val isMega = MegaExtractor.isMegaUrl(url)
         val isBlogger = BloggerExtractor.isBloggerUrl(url)
-        val isAnimeDirect = AnimeDirectExtractor.canExtract(url)
+        val isAnimeDirect = AnimeDirectExtractor.canExtract(url) || StreamtapeVoeExtractor.canExtract(url) || PackedJsExtractor.canExtract(url)
         val isNativeOnly = isHydrax || isMega || isBlogger
         val cachedSniff = sniffCache[url]?.takeIf { it.expiresAt > System.currentTimeMillis() }
         val needsWrapper = !isDirect && !isNativeOnly && !isAnimeDirect && cachedSniff == null && MirrorSupport.needsIframeWrapper(serverName, url, effectiveRef)
@@ -1327,7 +1347,8 @@ class PlayerActivity : Activity() {
                 loadGeneration,
                 cachedSniff.variants,
                 cachedSniff.subtitles,
-                cachedSniff.r2Specs
+                cachedSniff.r2Specs,
+                cachedSniff.mimeType
             )
             return
         }
@@ -1361,10 +1382,8 @@ class PlayerActivity : Activity() {
                 handler.post {
                     if (isFinishing || isDestroyed || genSnap != loadGeneration) return@post
                     if (direct != null) {
-                        android.util.Log.d(
-                            "NontoninPlayer",
-                            "Direct resolve OK srv=$serverName label=${direct.sourceLabel} variants=${direct.variants.size} (0% WebView)"
-                        )
+                        val resolveMsg = "Direct resolve OK srv=$serverName label=${direct.sourceLabel} mime=${direct.mimeType} variants=${direct.variants.size} host=${try { java.net.URI(direct.url).host } catch (_: Throwable) { "" }}"
+                        android.util.Log.d("NontoninPlayer", "$resolveMsg (0% WebView)")
                         val headers = LinkedHashMap<String, String>()
                         headers["Referer"] = direct.referer
                         try {
@@ -1386,7 +1405,8 @@ class PlayerActivity : Activity() {
                             expiresAt = System.currentTimeMillis() + SNIFF_CACHE_TTL_MS,
                             variants = direct.variants,
                             subtitles = direct.subtitles,
-                            r2Specs = direct.r2Specs
+                            r2Specs = direct.r2Specs,
+                            mimeType = direct.mimeType
                         )
                         directApiAttemptedForGen = genSnap
                         prepareNativePlayerSurface()
@@ -1396,7 +1416,8 @@ class PlayerActivity : Activity() {
                             genSnap,
                             direct.variants,
                             direct.subtitles,
-                            direct.r2Specs
+                            direct.r2Specs,
+                            direct.mimeType
                         )
                     } else if (isHydrax) {
                         if (!blockedUrl.isNullOrBlank() && cfVerifyLaunchedForGen != genSnap) {
@@ -1414,6 +1435,7 @@ class PlayerActivity : Activity() {
                         android.util.Log.w("NontoninPlayer", "Native-only resolve FAILED srv=$serverName url=$url")
                         autoFailoverToNextServer("$serverName tidak tersedia")
                     } else if (isAnimeDirect) {
+                        android.util.Log.w("NontoninPlayer", "AnimeDirect resolve FAILED srv=$serverName url=$url")
                         // Prefer failover to another pure-ExoPlayer mirror before ever touching WebView!
                         val hasUntriedNative = serverUrls.indices.any {
                             it !in triedServerIndices && MirrorSupport.identify(serverUrls.getOrNull(it)).priority <= 1
@@ -1679,7 +1701,8 @@ class PlayerActivity : Activity() {
         startupCurtain.animate().cancel()
         startupCurtain.alpha = 1f
         startupCurtain.visibility = View.VISIBLE
-        handler.postDelayed(startupFallbackRun, 6_500L)
+        val curIsDood = MirrorSupport.identify(serverUrls.getOrNull(serverIndex)).key == "dood"
+        handler.postDelayed(startupFallbackRun, if (curIsDood) 25_000L else 14_000L)
     }
 
     private fun hideStartupCurtain() {
@@ -1813,6 +1836,8 @@ class PlayerActivity : Activity() {
     private fun releaseNativePlayer() {
         pendingSniffRunnable?.let { handler.removeCallbacks(it) }
         pendingSniffRunnable = null
+        nativeStartupWatchdogRun?.let { handler.removeCallbacks(it) }
+        nativeStartupWatchdogRun = null
         nativeActive = false
         lastNativeUrl = ""
         lastNativeHeaders = emptyMap()
@@ -1853,6 +1878,15 @@ class PlayerActivity : Activity() {
             showPill("$reason → pindah ke $nextName…")
             switchServerPreservePosition(next)
         } else {
+            val allNotFound = serverUrls.isNotEmpty() && (
+                notFoundServerIndices.size >= serverUrls.size ||
+                (notFoundServerIndices.isNotEmpty() && reason.contains("tidak ditemukan", ignoreCase = true))
+            )
+            if (allNotFound) {
+                Toast.makeText(this, "Stream mati semua", Toast.LENGTH_LONG).show()
+                finish()
+                return
+            }
             startupCurtain.visibility = View.VISIBLE
             startupStatusTv.text = "$reason. Coba muat ulang atau pilih server lain."
             startupFallbackRow.visibility = View.VISIBLE
@@ -1870,7 +1904,8 @@ class PlayerActivity : Activity() {
         expectedGen: Int,
         variants: List<Lk21Client.StreamVariant> = emptyList(),
         subtitles: List<Lk21Client.SubtitleTrack> = emptyList(),
-        r2Specs: Map<String, HydraxExtractor.R2SourceSpec> = emptyMap()
+        r2Specs: Map<String, HydraxExtractor.R2SourceSpec> = emptyMap(),
+        mimeType: String = ""
     ) {
         if (isFinishing || isDestroyed || expectedGen != loadGeneration || webTouchPassthrough) return
         if (nativeActive && lastNativeUrl == streamUrl) return
@@ -1907,12 +1942,7 @@ class PlayerActivity : Activity() {
             if (::quickBarScroll.isInitialized) quickBarScroll.bringToFront()
 
             val ua = headers["User-Agent"] ?: headers["user-agent"] ?: DESKTOP_UA
-            val httpFactory = DefaultHttpDataSource.Factory()
-                .setUserAgent(ua)
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(10_000)
-                .setReadTimeoutMs(15_000)
-                .setDefaultRequestProperties(headers)
+            val httpFactory = CronetNetwork.createDataSourceFactory(ua, headers)
             val dsFactory = if (r2Specs.isNotEmpty()) {
                 HydraxR2DataSource.RoutingFactory(r2Specs, httpFactory)
             } else {
@@ -1940,14 +1970,13 @@ class PlayerActivity : Activity() {
                 .setLoadControl(loadControl)
                 .build()
             triedVariantUrls.add(streamUrl)
-            android.util.Log.d(
-                "NontoninPlayer",
-                "ExoPlayer start srv='${serverNames.getOrNull(serverIndex)}' host='${try { java.net.URI(streamUrl).host } catch (_: Throwable) { "" }}' variants=${variants.size} prefH=$preferredQualityHeight"
-            )
+            val hostLog = try { java.net.URI(streamUrl).host } catch (_: Throwable) { "" }
+            val startMsg = "ExoPlayer start srv='${serverNames.getOrNull(serverIndex)}' host='$hostLog' mime='$mimeType' variants=${variants.size} prefH=$preferredQualityHeight"
+            android.util.Log.d("NontoninPlayer", startMsg)
             exoPlayer = player
             pv.player = player
             player.setPlaybackSpeed(speeds[speedIndex])
-            player.setMediaItem(buildNativeMediaItem(streamUrl, subtitles))
+            player.setMediaItem(buildNativeMediaItem(streamUrl, subtitles, mimeType))
 
             val savedResume = if (pendingResumeSeek && resumePositionMs > 10_000L) resumePositionMs else 0L
             if (savedResume > 0L) {
@@ -1962,6 +1991,8 @@ class PlayerActivity : Activity() {
                     isBuffering = buffering
                     bufferingSpinner.visibility = if (buffering) View.VISIBLE else View.GONE
                     if (state == Player.STATE_READY && !hasControllableVideo) {
+                        nativeStartupWatchdogRun?.let { handler.removeCallbacks(it) }
+                        nativeStartupWatchdogRun = null
                         hasControllableVideo = true
                         nativeReconnectRetries = 0
                         bufferingSpinner.visibility = View.GONE
@@ -1987,10 +2018,8 @@ class PlayerActivity : Activity() {
                     if (exoPlayer !== player || videoSize.height <= 0) return
                     val label = "${videoSize.width}x${videoSize.height}"
                     if (label != lastLoggedVideoRes) {
-                        android.util.Log.d(
-                            "NontoninPlayer",
-                            "VideoSize srv='${serverNames.getOrNull(serverIndex)}' $lastLoggedVideoRes -> $label"
-                        )
+                        val vsMsg = "VideoSize srv='${serverNames.getOrNull(serverIndex)}' $lastLoggedVideoRes -> $label"
+                        android.util.Log.d("NontoninPlayer", vsMsg)
                         lastLoggedVideoRes = label
                     }
                 }
@@ -1999,17 +2028,26 @@ class PlayerActivity : Activity() {
                     if (exoPlayer !== player || isFinishing || isDestroyed) return
                     val resumeAt = maxOf(player.currentPosition, currentPosMs, resumePositionMs)
                     if (resumeAt > 10_000L) resumePositionMs = resumeAt
-                    android.util.Log.w(
-                        "NontoninPlayer",
-                        "ExoPlayer error srv='${serverNames.getOrNull(serverIndex)}' code=${error.errorCodeName} msg=${error.message}"
-                    )
+                    val causeTxt = error.cause?.let { c ->
+                        if (c is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                            val h = try { java.net.URI(c.dataSpec.uri.toString()).host.orEmpty() } catch (_: Throwable) { "" }
+                            "HTTP ${c.responseCode} host='$h'"
+                        } else {
+                            "${c.javaClass.simpleName}: ${c.message}"
+                        }
+                    }.orEmpty()
+                    val errMsg = "ERROR srv='${serverNames.getOrNull(serverIndex)}' code=${error.errorCodeName} msg=${error.message} $causeTxt"
+                    android.util.Log.w("NontoninPlayer", errMsg)
                     // Try any alternate progressive MP4 variant inside ExoPlayer first (e.g. Blogger 720p -> 360p)
                     val altVariant = nativeStreamVariants.firstOrNull { it.url !in triedVariantUrls }
                     if (altVariant != null) {
                         triedVariantUrls.add(altVariant.url)
                         lastNativeUrl = altVariant.url
                         showPill("Mencoba kualitas ${altVariant.label}…")
-                        player.setMediaItem(buildNativeMediaItem(altVariant.url, nativeSubtitles))
+                        val altMime = if (altVariant.label.contains("MP4", true) || altVariant.url.contains(".mp4", true)) "video/mp4"
+                            else if (altVariant.label.contains("HLS", true) || altVariant.url.contains(".m3u8", true)) "application/x-mpegurl"
+                            else ""
+                        player.setMediaItem(buildNativeMediaItem(altVariant.url, nativeSubtitles, altMime))
                         if (resumeAt > 10_000L) player.seekTo(resumeAt)
                         player.prepare()
                         player.playWhenReady = true
@@ -2018,7 +2056,10 @@ class PlayerActivity : Activity() {
                     if (lastNativeEmbedKey.isNotBlank()) sniffCache.remove(lastNativeEmbedKey)
                     // If direct HTTP playcdn (.pict HLS) failed (e.g. Cloudflare/header mismatch), fall back once to WebView Lean Sniffer.
                     // For native-only servers (HYDRAX, MEGA, BLOGGER), never drop into WebView: retry or fail over cleanly!
-                    if (!isCurrentServerNativeOnly() && directApiAttemptedForGen == loadGeneration && directFallbackDoneForGen != loadGeneration) {
+                    val hasUntriedNative = serverUrls.indices.any {
+                        it !in triedServerIndices && MirrorSupport.identify(serverUrls.getOrNull(it)).priority <= 1
+                    }
+                    if (!isCurrentServerNativeOnly() && !hasUntriedNative && directApiAttemptedForGen == loadGeneration && directFallbackDoneForGen != loadGeneration) {
                         directFallbackDoneForGen = loadGeneration
                         val embedUrl = serverUrls.getOrNull(serverIndex).orEmpty()
                         val ref = serverReferers.getOrNull(serverIndex).orEmpty().ifBlank { "https://videonode.de/" }
@@ -2050,6 +2091,18 @@ class PlayerActivity : Activity() {
 
             player.prepare()
             player.playWhenReady = true
+            nativeStartupWatchdogRun?.let { handler.removeCallbacks(it) }
+            val watchGen = expectedGen
+            val watch = Runnable {
+                if (exoPlayer === player && watchGen == loadGeneration && !isFinishing && !isDestroyed && !hasControllableVideo) {
+                    val srv = serverNames.getOrNull(serverIndex).orEmpty().ifBlank { "Server" }
+                    val msg = "Native startup timeout (10s) srv='$srv' state=${player.playbackState} res='$lastLoggedVideoRes'"
+                    android.util.Log.w("NontoninPlayer", msg)
+                    autoFailoverToNextServer("$srv buffering terlalu lama")
+                }
+            }
+            nativeStartupWatchdogRun = watch
+            handler.postDelayed(watch, 10_000L)
         } catch (t: Throwable) {
             releaseNativePlayer()
             if (isCurrentServerNativeOnly()) {
@@ -2062,9 +2115,21 @@ class PlayerActivity : Activity() {
 
     private fun buildNativeMediaItem(
         streamUrl: String,
-        subtitles: List<Lk21Client.SubtitleTrack>
+        subtitles: List<Lk21Client.SubtitleTrack>,
+        mimeType: String = ""
     ): MediaItem {
         val builder = MediaItem.Builder().setUri(streamUrl)
+        val low = streamUrl.lowercase()
+        val resolvedMime = when {
+            mimeType.equals("application/x-mpegurl", true) ||
+                mimeType.equals("application/vnd.apple.mpegurl", true) ||
+                low.contains(".m3u8") ||
+                low.contains("/engine/hls") -> androidx.media3.common.MimeTypes.APPLICATION_M3U8
+            mimeType.equals("video/mp4", true) || low.contains(".mp4") -> androidx.media3.common.MimeTypes.VIDEO_MP4
+            mimeType.equals("video/webm", true) || low.contains(".webm") -> androidx.media3.common.MimeTypes.VIDEO_WEBM
+            else -> ""
+        }
+        if (resolvedMime.isNotEmpty()) builder.setMimeType(resolvedMime)
         if (subtitles.isNotEmpty()) {
             val configs = subtitles.map { sub ->
                 MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
@@ -2143,21 +2208,92 @@ class PlayerActivity : Activity() {
             return
         }
         val gen = loadGeneration
+        val nowPoll = System.currentTimeMillis()
+        if (!hasControllableVideo && (nowPoll - lastCaptchaCheckAt >= 900L)) {
+            lastCaptchaCheckAt = nowPoll
+            webView?.evaluateJavascript(AdBlockFilter.CHECK_CAPTCHA_OR_ERROR_JS) { capRaw ->
+                if (gen != loadGeneration || isFinishing || isDestroyed) return@evaluateJavascript
+                val capJson = decodeJsString(capRaw)
+                if (capJson.isBlank()) return@evaluateJavascript
+                val capObj = try { JSONObject(capJson) } catch (_: Exception) { return@evaluateJavascript }
+                val st = capObj.optString("state", "OK")
+                val capType = capObj.optString("captcha", "")
+                val curSrvName = serverNames.getOrNull(serverIndex).orEmpty().ifBlank { "Server" }
+                when (st) {
+                    "NOT_FOUND" -> {
+                        captchaActive = false
+                        notFoundServerIndices.add(serverIndex)
+                        autoFailoverToNextServer("$curSrvName: video tidak ditemukan")
+                        return@evaluateJavascript
+                    }
+                    "NETWORK_ERROR" -> {
+                        captchaActive = false
+                        if (netErrorReloadedForGen != gen) {
+                            netErrorReloadedForGen = gen
+                            startupStatusTv.text = "Network error — memuat ulang $curSrvName…"
+                            handler.postDelayed({ loadActiveServer() }, 900L)
+                        } else {
+                            autoFailoverToNextServer("$curSrvName: network error")
+                        }
+                        return@evaluateJavascript
+                    }
+                    "CAPTCHA" -> {
+                        val label = when (capType) {
+                            "turnstile" -> "Cloudflare Turnstile"
+                            "recaptcha" -> "Google reCAPTCHA"
+                            "hcaptcha" -> "hCaptcha"
+                            else -> "Cloudflare"
+                        }
+                        if (!captchaActive || currentCaptchaType != capType) {
+                            captchaActive = true
+                            currentCaptchaType = capType
+                            handler.removeCallbacks(startupFallbackRun)
+                            handler.removeCallbacks(autoStartRetry)
+                            webTouchPassthrough = true
+                            hideStartupCurtain()
+                            hideOsdNow()
+                            webView?.evaluateJavascript(AdBlockFilter.SHOW_WEB_CONTROLS_JS, null)
+                            exitWebTouchChip.visibility = View.VISIBLE
+                            showPrePlayChrome(8000L)
+                            if (UiStyle.isTv(this)) {
+                                cursorMode = true
+                                cursor.bumpVisibility()
+                                showPill("Verifikasi $label diperlukan — pakai D-pad & OK untuk centang")
+                            } else {
+                                showPill("Verifikasi $label diperlukan — selesaikan centang, video otomatis berputar")
+                            }
+                        }
+                        return@evaluateJavascript
+                    }
+                    else -> {
+                        if (captchaActive) {
+                            captchaActive = false
+                            currentCaptchaType = ""
+                            setWebTouchMode(false)
+                            showPill("Verifikasi selesai — memutar video otomatis…")
+                            autoStartAttempts = 0
+                            handler.removeCallbacks(autoStartRetry)
+                            handler.postDelayed(autoStartRetry, 400L)
+                            handler.removeCallbacks(startupFallbackRun)
+                            handler.postDelayed(startupFallbackRun, 22_000L)
+                        }
+                    }
+                }
+            }
+        }
         webView?.evaluateJavascript(AdBlockFilter.POLL_PLAYER_STATE_JS) { raw ->
             if (gen != loadGeneration) return@evaluateJavascript
             val jsonStr = decodeJsString(raw)
             if (jsonStr.isBlank()) return@evaluateJavascript
             val obj = try { JSONObject(jsonStr) } catch (_: Exception) { return@evaluateJavascript }
-            if (obj.optBoolean("loadError", false) && !hasControllableVideo) {
-                if (autoReloadCount < 2) {
+            if (obj.optBoolean("loadError", false) && !hasControllableVideo && !captchaActive) {
+                if (autoReloadCount < 1) {
                     autoReloadCount++
-                    startupStatusTv.text = "Memuat ulang stream… ($autoReloadCount/2)"
+                    startupStatusTv.text = "Memuat ulang stream… ($autoReloadCount/1)"
                     handler.postDelayed({ switchServerPreservePosition(serverIndex) }, 800L)
                     return@evaluateJavascript
                 } else {
-                    startupStatusTv.text = "Gagal memuat video. Coba ganti server atau muat ulang."
-                    startupFallbackRow.visibility = View.VISIBLE
-                    startupShowWebBtn.visibility = View.VISIBLE
+                    autoFailoverToNextServer("Gagal memuat video")
                     return@evaluateJavascript
                 }
             }
@@ -2617,6 +2753,7 @@ class PlayerActivity : Activity() {
         // Immediately clear previous episode's paused/active OSD so next episode starts clean
         loadGeneration++
         triedServerIndices.clear()
+        notFoundServerIndices.clear()
         releaseNativePlayer()
         handler.removeCallbacks(autoStartRetry)
         handler.removeCallbacks(nextEpTick)
@@ -2753,7 +2890,9 @@ class PlayerActivity : Activity() {
                 if (strictShieldOn &&
                     request.isForMainFrame &&
                     !AdBlockFilter.isSameSite(allowedBaseDomain, url) &&
-                    AdBlockFilter.baseDomain(url) != "videonode.de"
+                    AdBlockFilter.baseDomain(url) != "videonode.de" &&
+                    !AdBlockFilter.isCaptchaUrl(url) &&
+                    MirrorSupport.identify(url).key != "dood"
                 ) {
                     blockedCount++
                     // Silently blocked external redirect
@@ -2763,13 +2902,17 @@ class PlayerActivity : Activity() {
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                if (blockAdHostsOn && AdBlockFilter.isBlockedAdHost(request.url?.host)) {
+                val reqUrl = request.url?.toString().orEmpty()
+                val isCaptchaReq = AdBlockFilter.isCaptchaUrl(reqUrl)
+                val isDoodActive = MirrorSupport.identify(serverUrls.getOrNull(serverIndex)).key == "dood" ||
+                    MirrorSupport.identify(reqUrl).key == "dood"
+                if (!isCaptchaReq && blockAdHostsOn && AdBlockFilter.isBlockedAdHost(request.url?.host)) {
                     blockedCount++
                     return AdBlockFilter.emptyResponse()
                 }
-                val reqUrl = request.url?.toString().orEmpty()
-                // Lean sniffer mode: skip heavy fonts/images/sprites while hunting for .m3u8/.mp4 so player JS fires 2-3x faster!
-                if (!nativeActive && !webTouchPassthrough && reqUrl.isNotBlank()) {
+                // Lean sniffer mode: skip heavy fonts/images/sprites while hunting for .m3u8/.mp4
+                // EXCEPT on CAPTCHA & DoodStream pages so Turnstile/reCAPTCHA/hCaptcha assets & session work properly!
+                if (!nativeActive && !webTouchPassthrough && !captchaActive && !isCaptchaReq && !isDoodActive && reqUrl.isNotBlank()) {
                     val lowUrl = reqUrl.lowercase()
                     val lowPath = lowUrl.substringBefore('?').substringBefore('#')
                     if (lowPath.endsWith(".woff") || lowPath.endsWith(".woff2") || lowPath.endsWith(".ttf") ||
@@ -2826,26 +2969,35 @@ class PlayerActivity : Activity() {
                         handler.postDelayed(r, if (isMaster) 0L else 120L)
                     }
                 }
-                if (usingIframeWrapper && isEmbedHtmlCandidate(request)) {
+                if (usingIframeWrapper && !isDoodActive && isEmbedHtmlCandidate(request)) {
                     fetchAndInjectBridge(request)?.let { return it }
                 }
-                if (DohNetwork.isWebProxyEnabled() && request.method.equals("GET", ignoreCase = true)) {
+                if (!isCaptchaReq && !isDoodActive && DohNetwork.isWebProxyEnabled() && request.method.equals("GET", ignoreCase = true)) {
                     DohNetwork.proxyWebRequest(request, DESKTOP_UA)?.let { return it }
                 }
                 return super.shouldInterceptRequest(view, request)
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                val url = request.url?.toString() ?: ""
-                val isPrimary = request.isForMainFrame ||
-                    (allowedBaseDomain.isNotBlank() && AdBlockFilter.isSameSite(allowedBaseDomain, url))
-                if (isPrimary && !hasControllableVideo) {
+                // Only main-frame errors should trigger reload/failover; subresource errors (favicons, beacons, blocked ads) must NOT switch servers!
+                if (request.isForMainFrame && !hasControllableVideo && !captchaActive) {
                     if (autoReloadCount < 1) {
                         autoReloadCount++
                         startupStatusTv.text = "Memuat ulang stream…"
                         handler.postDelayed({ loadActiveServer() }, 800L)
                     } else {
                         autoFailoverToNextServer("Koneksi bermasalah")
+                    }
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                if (request.isForMainFrame && !hasControllableVideo && !captchaActive) {
+                    val code = errorResponse.statusCode
+                    if (code == 404 || code == 410) {
+                        val curSrvName = serverNames.getOrNull(serverIndex).orEmpty().ifBlank { "Server" }
+                        notFoundServerIndices.add(serverIndex)
+                        autoFailoverToNextServer("$curSrvName: video tidak ditemukan ($code)")
                     }
                 }
             }
@@ -2869,6 +3021,11 @@ class PlayerActivity : Activity() {
                 if (hasControllableVideo && !webTouchPassthrough) {
                     view.evaluateJavascript(AdBlockFilter.HIDE_WEB_CONTROLS_JS, null)
                 } else if (!hasControllableVideo && !webTouchPassthrough) {
+                    // For DoodStream, hide the black curtain as soon as the page loads so Turnstile / play button is visible immediately
+                    // and never gets killed by a slow-loading timeout failover to a dead mirror!
+                    if (MirrorSupport.identify(serverUrls.getOrNull(serverIndex)).key == "dood" || MirrorSupport.identify(url).key == "dood") {
+                        hideStartupCurtain()
+                    }
                     handler.removeCallbacks(autoStartRetry)
                     autoStartAttempts = 0
                     handler.postDelayed(autoStartRetry, 450L)
@@ -2878,9 +3035,9 @@ class PlayerActivity : Activity() {
 
         wv.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
-                if (strictShieldOn) {
+                if (blockAdHostsOn || strictShieldOn) {
                     blockedCount++
-                    // Silently blocked popup
+                    // Silently blocked popup ad window
                     return false
                 }
                 return super.onCreateWindow(view, isDialog, isUserGesture, resultMsg)

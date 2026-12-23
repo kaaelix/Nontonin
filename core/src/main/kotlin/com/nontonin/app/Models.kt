@@ -39,5 +39,9 @@ data class MovieDetail(
     val isSeries: Boolean,
     val players: List<PlayerServer>,
     val seasons: Map<String, List<EpisodeItem>>,
-    val trailerYoutubeKey: String = ""
+    val trailerYoutubeKey: String = "",
+    val tmdbId: Int = 0,
+    val backdropUrl: String = "",
+    val logoUrl: String = "",
+    val tmdbRating: String = ""
 )

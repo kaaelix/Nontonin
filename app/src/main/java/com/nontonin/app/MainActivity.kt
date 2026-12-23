@@ -66,7 +66,8 @@ class MainActivity : Activity() {
         val series: List<MovieItem>,
         val anime: List<MovieItem>,
         val history: List<WatchRecord>,
-        val blockedUrl: String
+        val blockedUrl: String,
+        val idPopular: List<MovieItem> = emptyList()
     )
 
     private data class FilterChip(val kind: String, val name: String, val url: String)
@@ -76,6 +77,7 @@ class MainActivity : Activity() {
 
     private var activeTab: Tab = Tab.HOME
     private var subMode: String = "popular"
+    private var idMoviesSort: String = "latest"
     private var page: Int = 1
     private var searchQuery: String = ""
     private var searchCategoryFilter: String = "all"
@@ -2146,12 +2148,14 @@ class MainActivity : Activity() {
             var latest = emptyList<MovieItem>()
             var series = emptyList<MovieItem>()
             var anime = emptyList<MovieItem>()
-            val latch = CountDownLatch(5)
+            var idPopular = emptyList<MovieItem>()
+            val latch = CountDownLatch(6)
             Lk21Client.executor.execute { try { featured = Lk21Client.fetchFeatured() } finally { latch.countDown() } }
             Lk21Client.executor.execute { try { popular = Lk21Client.fetchPopular(1) } finally { latch.countDown() } }
             Lk21Client.executor.execute { try { latest = Lk21Client.fetchLatest(1) } finally { latch.countDown() } }
             Lk21Client.executor.execute { try { series = Lk21Client.fetchSeriesPopular(1) } finally { latch.countDown() } }
             Lk21Client.executor.execute { try { anime = AnimasuClient.fetchPopular(1) } finally { latch.countDown() } }
+            Lk21Client.executor.execute { try { idPopular = IdMoviesClient.fetchIndonesia(1, "popular") } finally { latch.countDown() } }
             latch.await(16, TimeUnit.SECONDS)
             // Warm Hero #0 HD backdrop + PNG logo in parallel right before exiting skeleton so banner & logo appear INSTANTLY!
             val heroCandidate = featured.firstOrNull() ?: popular.firstOrNull()
@@ -2191,7 +2195,7 @@ class MainActivity : Activity() {
             }
             val blocked = Lk21Client.consumeBlockedUrl().orEmpty()
             val hist = WatchHistoryStore.list(this)
-            val bundle = HomeBundle(featured, popular, latest, series, anime, hist, blocked)
+            val bundle = HomeBundle(featured, popular, latest, series, anime, hist, blocked, idPopular)
 
             handler.post {
                 if (isFinishing || isDestroyed) return@post
@@ -2482,22 +2486,39 @@ class MainActivity : Activity() {
             })
         }
 
-        // 2. Top 10 Film Hari Ini di Indonesia
-        val topMovies = (if (bundle.popular.isNotEmpty()) bundle.popular else bundle.featured).take(10)
-        if (topMovies.isNotEmpty()) {
-            contentHost.addView(buildTop10Row("Top 10 Film di Indonesia", topMovies) {
-                filterContentType = "movies"; switchTab(Tab.MOVIES)
+        // 2. Top 10 Film Hari Ini di Indonesia (REAL Indonesian movies ranked by TMDB popularity)
+        val topGlobalMovies = (if (bundle.popular.isNotEmpty()) bundle.popular else bundle.featured).take(10)
+        val topIdMovies = bundle.idPopular.take(10)
+        if (topIdMovies.isNotEmpty()) {
+            contentHost.addView(buildTop10Row("Top 10 Film di Indonesia", topIdMovies) {
+                filterContentType = "movies"; subMode = "indonesia"; idMoviesSort = "popular"; switchTab(Tab.MOVIES)
             })
         }
 
-        // 3. Rekomendasi Pilihan Untukmu (deduplicated away from Hero #0 & Top 10 head)
+        // 2b. Top 10 Film Global (distinct from Indonesia #1–#10)
+        if (topGlobalMovies.isNotEmpty()) {
+            val gTitle = if (topIdMovies.isNotEmpty()) "Top 10 Film Global" else "Top 10 Film Populer"
+            contentHost.addView(buildTop10Row(gTitle, topGlobalMovies) {
+                filterContentType = "movies"; subMode = "popular"; switchTab(Tab.MOVIES)
+            })
+        }
+
+        // 3. Rekomendasi Pilihan Untukmu (balanced mix of Global + Indonesia, deduplicated away from Hero & Top 10 head)
         val shownLinks = HashSet<String>()
         if (heroPrimaryLink.isNotBlank()) shownLinks.add(heroPrimaryLink)
-        topMovies.take(4).forEach { shownLinks.add(it.link) }
-        val recPool = (bundle.featured + bundle.popular.drop(4) + bundle.latest.take(6))
+        topIdMovies.take(4).forEach { shownLinks.add(it.link) }
+        topGlobalMovies.take(4).forEach { shownLinks.add(it.link) }
+        val globalRec = (bundle.featured + bundle.popular.drop(4) + bundle.latest.take(6))
             .distinctBy { it.link }
             .filter { it.link !in shownLinks }
-            .ifEmpty { (bundle.featured + bundle.popular).distinctBy { it.link } }
+        val idRec = bundle.idPopular.drop(4).filter { it.link !in shownLinks }
+        val mixedRec = ArrayList<MovieItem>()
+        val maxLen = maxOf(globalRec.size, idRec.size)
+        for (i in 0 until maxLen) {
+            globalRec.getOrNull(i)?.let { mixedRec.add(it) }
+            idRec.getOrNull(i)?.let { mixedRec.add(it) }
+        }
+        val recPool = mixedRec.ifEmpty { (bundle.featured + bundle.popular).distinctBy { it.link } }
         if (recPool.isNotEmpty()) {
             contentHost.addView(buildWideRecRow("Rekomendasi Untukmu", recPool) { switchTab(Tab.MOVIES) })
             recPool.take(6).forEach { shownLinks.add(it.link) }
@@ -2615,11 +2636,23 @@ class MainActivity : Activity() {
         }
     }
 
-    private data class HomeCatSpec(val title: String, val path: String, val kind: String, val seriesMode: Boolean)
+    private data class HomeCatSpec(
+        val title: String,
+        val path: String,
+        val kind: String,
+        val seriesMode: Boolean,
+        val idSort: String = "",
+        val idGenre: String = ""
+    )
 
+    // Balanced alternating Indonesian + Global rails
     private val homeCategorySpecs = listOf(
+        HomeCatSpec("Horror Indonesia", "", "indonesia", false, idSort = "popular", idGenre = "horror"),
         HomeCatSpec("Film Action", "/genre/action", "genres", false),
+        HomeCatSpec("Drama Indonesia", "", "indonesia", false, idSort = "popular", idGenre = "drama"),
         HomeCatSpec("Horror & Thriller", "/genre/horror", "genres", false),
+        HomeCatSpec("Action Indonesia", "", "indonesia", false, idSort = "popular", idGenre = "action"),
+        HomeCatSpec("Film Indonesia Top Rating", "", "indonesia", false, idSort = "rating"),
         HomeCatSpec("Drama Korea", "/country/south-korea", "region", true),
         HomeCatSpec("Film Jepang", "/country/japan", "region", false),
         HomeCatSpec("Komedi", "/genre/comedy", "genres", false),
@@ -2640,10 +2673,17 @@ class MainActivity : Activity() {
             if (items.isEmpty()) continue
             addedExtraCatKeys.add(spec.title)
             container.addView(buildPosterRow(spec.title, items) {
-                filterContentType = if (spec.seriesMode) "series" else "movies"
-                filterKind = spec.kind
-                activeFilter = FilterChip(spec.kind, spec.title, spec.path)
-                switchTab(Tab.GENRES)
+                if (spec.kind == "indonesia") {
+                    filterContentType = "movies"
+                    subMode = "indonesia"
+                    idMoviesSort = spec.idSort.ifBlank { "popular" }
+                    switchTab(Tab.MOVIES)
+                } else {
+                    filterContentType = if (spec.seriesMode) "series" else "movies"
+                    filterKind = spec.kind
+                    activeFilter = FilterChip(spec.kind, spec.title, spec.path)
+                    switchTab(Tab.GENRES)
+                }
             })
         }
         // Keep 1 subtle shimmer placeholder at the very bottom while remaining category rails are still loading
@@ -2683,7 +2723,11 @@ class MainActivity : Activity() {
                 for (spec in homeCategorySpecs) {
                     if (isFinishing || isDestroyed) return@execute
                     if (extraCategoryCache.containsKey(spec.title)) continue
-                    val fetched = Lk21Client.fetchByPath(spec.path, 1, seriesMode = spec.seriesMode)
+                    val fetched = if (spec.kind == "indonesia") {
+                        IdMoviesClient.fetchIndonesia(1, spec.idSort.ifBlank { "popular" }, spec.idGenre)
+                    } else {
+                        Lk21Client.fetchByPath(spec.path, 1, seriesMode = spec.seriesMode)
+                    }
                     if (fetched.isNotEmpty()) {
                         extraCategoryCache[spec.title] = fetched.take(24)
                         // Render progressively as each rail arrives instead of waiting for all 9!
@@ -4813,9 +4857,28 @@ class MainActivity : Activity() {
                     false // Let FocusFinder move cleanly from Grid row 0 up to the filter pills bar (Populer/Terbaru/Filter)
                 } else {
                     val section = parentHs?.parent as? View
-                    val sectionIdx = if (section != null) contentHost.indexOfChild(section) else -1
-                    val nextUp = android.view.FocusFinder.getInstance().findNextFocus(mainScroll, v, View.FOCUS_UP)
-                    sectionIdx == 0 || (sectionIdx == 1 && contentHost.getChildAt(0) !is LinearLayout) || nextUp == null
+                    val extraBox = extraRowsContainer
+                    val inExtraBox = section != null && extraBox != null && section.parent === extraBox
+                    if (inExtraBox) {
+                        // Never snap to Hero when pressing UP inside lazy category rails!
+                        false
+                    } else {
+                        val sectionIdx = if (section != null) contentHost.indexOfChild(section) else -1
+                        if (sectionIdx < 0) {
+                            false
+                        } else {
+                            // Only treat as top row if NO focusable section exists above it in contentHost
+                            var hasAbove = false
+                            for (i in 0 until sectionIdx) {
+                                val sib = contentHost.getChildAt(i)
+                                if (sib != null && sib.visibility == View.VISIBLE && sib.height > 0 && sib is ViewGroup && sib.hasFocusable()) {
+                                    hasAbove = true
+                                    break
+                                }
+                            }
+                            !hasAbove
+                        }
+                    }
                 }
                 if (isTopRow && pinnedHeroHost?.visibility == View.VISIBLE) {
                     exitingPrimeUntilMs = SystemClock.elapsedRealtime() + 500L
@@ -4837,12 +4900,20 @@ class MainActivity : Activity() {
                 if (SystemClock.elapsedRealtime() < exitingPrimeUntilMs) return@setOnFocusChangeListener
                 lastFocusedMediaLink = item.link
                 // Keep row heading visible above the focused card on TV (never clip headings!)
+                // Guard with v.hasFocus() inside post so rapid DPAD_DOWN never snaps back to an older row!
                 if (usesHeroShowcaseTab()) {
                     if (parentHs != null) {
                         val section = parentHs.parent as? View
                         if (section != null) {
                             section.post {
-                                val secTop = section.top
+                                if (!v.hasFocus()) return@post
+                                if (SystemClock.elapsedRealtime() < exitingPrimeUntilMs) return@post
+                                val extraBox = extraRowsContainer
+                                val secTop = if (extraBox != null && section.parent === extraBox) {
+                                    extraBox.top + section.top
+                                } else {
+                                    section.top
+                                }
                                 if (secTop >= 0 && (secTop < mainScroll.scrollY || secTop > mainScroll.scrollY + dp(40))) {
                                     mainScroll.smoothScrollTo(0, (secTop - dp(8)).coerceAtLeast(0))
                                 }
@@ -4851,6 +4922,8 @@ class MainActivity : Activity() {
                     } else if (v.parent is GridLayout) {
                         val g = v.parent as GridLayout
                         v.post {
+                            if (!v.hasFocus()) return@post
+                            if (SystemClock.elapsedRealtime() < exitingPrimeUntilMs) return@post
                             val absTop = g.top + v.top
                             if (absTop < mainScroll.scrollY + dp(12)) {
                                 mainScroll.smoothScrollTo(0, (absTop - dp(54)).coerceAtLeast(0))
@@ -5328,7 +5401,11 @@ class MainActivity : Activity() {
 
         // Sub-mode pills + quick Filter shortcut on Movies/Series/Anime tabs
         if (activeTab == Tab.MOVIES || activeTab == Tab.SERIES || activeTab == Tab.ANIME) {
-            val modes = if (activeTab == Tab.ANIME) listOf("popular", "latest", "ongoing") else listOf("popular", "latest")
+            val modes = when (activeTab) {
+                Tab.ANIME -> listOf("popular", "latest", "ongoing")
+                Tab.MOVIES -> listOf("popular", "latest", "indonesia")
+                else -> listOf("popular", "latest")
+            }
             val mRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -5338,7 +5415,7 @@ class MainActivity : Activity() {
                 val secLbl = when (activeTab) {
                     Tab.SERIES -> "Series ${if (subMode == "latest") "Terbaru" else "Populer"}"
                     Tab.ANIME -> "Anime ${if (subMode == "ongoing") "Ongoing" else if (subMode == "latest") "Terbaru" else "Populer"}"
-                    else -> "Film ${if (subMode == "latest") "Terbaru" else "Populer"}"
+                    else -> "Film ${when (subMode) { "latest" -> "Terbaru"; "indonesia" -> "Indonesia"; else -> "Populer" }}"
                 }
                 mRow.addView(TextView(this).apply {
                     text = secLbl
@@ -5350,7 +5427,12 @@ class MainActivity : Activity() {
             }
             for (m in modes) {
                 val active = subMode == m
-                val lbl = when (m) { "latest" -> "Terbaru"; "ongoing" -> "Ongoing"; else -> "Populer" }
+                val lbl = when (m) {
+                    "latest" -> "Terbaru"
+                    "ongoing" -> "Ongoing"
+                    "indonesia" -> "Indonesia"
+                    else -> "Populer"
+                }
                 val pill = buildChipPill(lbl, active) {
                     subMode = m
                     page = 1
@@ -5399,6 +5481,25 @@ class MainActivity : Activity() {
             }
             mRow.addView(filterPill)
             headWrap.addView(mRow)
+            if (activeTab == Tab.MOVIES && subMode == "indonesia") {
+                val idSortRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(8)
+                    }
+                }
+                for ((sk, sl) in listOf("latest" to "Terbaru", "popular" to "Terpopuler", "rating" to "Top Rating")) {
+                    idSortRow.addView(buildChipPill(sl, idMoviesSort == sk) {
+                        if (idMoviesSort != sk) {
+                            idMoviesSort = sk
+                            page = 1
+                            loadBrowseGrid()
+                        }
+                    })
+                }
+                headWrap.addView(idSortRow)
+            }
         } else if (activeTab == Tab.GENRES) {
             // Single sleek TV row: Content Type (Film / Series / Anime) + Category (Genre / Tahun / Negara)
             val topFilterRow = LinearLayout(this).apply {
@@ -5477,8 +5578,40 @@ class MainActivity : Activity() {
             } else filterSnap
 
             val items: List<MovieItem> = when (tabSnap) {
-                Tab.MOVIES -> if (subSnap == "popular") Lk21Client.fetchPopular(pageSnap) else Lk21Client.fetchLatest(pageSnap)
-                Tab.SERIES -> if (subSnap == "popular") Lk21Client.fetchSeriesPopular(pageSnap) else Lk21Client.fetchSeriesLatest(pageSnap)
+                Tab.MOVIES -> when (subSnap) {
+                    "indonesia" -> IdMoviesClient.fetchIndonesia(pageSnap, idMoviesSort)
+                    "popular", "latest" -> {
+                        val sortKey = if (subSnap == "popular") "popular" else "latest"
+                        val global = if (subSnap == "popular") Lk21Client.fetchPopular(pageSnap) else Lk21Client.fetchLatest(pageSnap)
+                        val indo = try { IdMoviesClient.fetchIndonesia(pageSnap, sortKey) } catch (_: Throwable) { emptyList() }
+                        if (indo.isEmpty()) global else if (global.isEmpty()) indo else {
+                            // Balanced 50:50 interleave (1 Indonesia, 1 Global, ...)
+                            val out = ArrayList<MovieItem>(global.size + indo.size)
+                            val maxLen = maxOf(global.size, indo.size)
+                            for (i in 0 until maxLen) {
+                                indo.getOrNull(i)?.let { out.add(it) }
+                                global.getOrNull(i)?.let { out.add(it) }
+                            }
+                            out.distinctBy { it.link }
+                        }
+                    }
+                    else -> Lk21Client.fetchLatest(pageSnap)
+                }
+                Tab.SERIES -> {
+                    val sortKey = if (subSnap == "popular") "popular" else "latest"
+                    val global = if (subSnap == "popular") Lk21Client.fetchSeriesPopular(pageSnap) else Lk21Client.fetchSeriesLatest(pageSnap)
+                    val indo = try { IdMoviesClient.fetchIndonesiaSeries(pageSnap, sortKey) } catch (_: Throwable) { emptyList() }
+                    if (indo.isEmpty()) global else if (global.isEmpty()) indo else {
+                        // Balanced 50:50 interleave (1 Indonesia, 1 Global, ...)
+                        val out = ArrayList<MovieItem>(global.size + indo.size)
+                        val maxLen = maxOf(global.size, indo.size)
+                        for (i in 0 until maxLen) {
+                            indo.getOrNull(i)?.let { out.add(it) }
+                            global.getOrNull(i)?.let { out.add(it) }
+                        }
+                        out.distinctBy { it.link }
+                    }
+                }
                 Tab.ANIME -> when (subSnap) {
                     "ongoing" -> AnimasuClient.fetchOngoing(pageSnap)
                     "latest" -> AnimasuClient.fetchLatest(pageSnap)
@@ -5498,7 +5631,7 @@ class MainActivity : Activity() {
             val blocked = Lk21Client.consumeBlockedUrl().orEmpty()
 
             handler.post {
-                if (isFinishing || isDestroyed || activeTab != tabSnap) return@post
+                if (isFinishing || isDestroyed || activeTab != tabSnap || browseInfiniteToken != infToken) return@post
                 activeFilter = effFilter
                 contentHost.removeView(progress)
 
@@ -5699,7 +5832,11 @@ class MainActivity : Activity() {
         Lk21Client.executor.execute {
             val raw: List<MovieItem> = try {
                 when (tabSnap) {
-                    Tab.MOVIES -> if (subSnap == "popular") Lk21Client.fetchPopular(pageSnap) else Lk21Client.fetchLatest(pageSnap)
+                    Tab.MOVIES -> when (subSnap) {
+                    "indonesia" -> IdMoviesClient.fetchIndonesia(pageSnap, idMoviesSort)
+                    "popular" -> Lk21Client.fetchPopular(pageSnap)
+                    else -> Lk21Client.fetchLatest(pageSnap)
+                }
                     Tab.SERIES -> if (subSnap == "popular") Lk21Client.fetchSeriesPopular(pageSnap) else Lk21Client.fetchSeriesLatest(pageSnap)
                     Tab.ANIME -> when (subSnap) {
                         "ongoing" -> AnimasuClient.fetchOngoing(pageSnap)
