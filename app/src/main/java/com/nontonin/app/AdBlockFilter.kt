@@ -527,14 +527,20 @@ object AdBlockFilter {
                 hasActiveVideo = true;
               }
             } catch(e) {}
-            if (!hasActiveVideo && (title.length > 0 || (lowTxt.length > 0 && lowTxt.length < 4000))) {
+            var hasPlayerShell = false;
+            try {
+              if (document.querySelector('#video_player, .video-js, .vjs-poster, .captcha_l, #turnstile-container, .cf-turnstile, .g-recaptcha, .h-captcha')) {
+                hasPlayerShell = true;
+              }
+            } catch(e) {}
+            if (!hasActiveVideo && !hasPlayerShell && (title.length > 0 || (lowTxt.length > 0 && lowTxt.length < 4000))) {
               var combinedErr = (title + ' ' + (lowTxt.length < 4000 ? lowTxt : '')).trim();
               if (document.querySelector('.not_found, img[src*="no_video"]') ||
-                  /(video\s*not\s*found|file\s*not\s*found|video\s*you\s*are\s*looking\s*for\s*is\s*not\s*found|is\s*not\s*found|file\s*(?:was|has\s*been)\s*(?:deleted|removed)|the\s*file\s*you\s*were\s*looking\s*for\s*could\s*not\s*be\s*found|this\s*video\s*(?:has\s*been|is)\s*(?:removed|deleted|unavailable)|oops!\s*sorry|404\s*not\s*found|^\s*not\s*found\b)/.test(combinedErr)) {
-                return JSON.stringify({ state: 'NOT_FOUND', captcha: '' });
+                  /(video\s*not\s*found|file\s*not\s*found|video\s*you\s*are\s*looking\s*for\s*is\s*not\s*found|file\s*(?:was|has\s*been)\s*(?:deleted|removed)|the\s*file\s*you\s*were\s*looking\s*for\s*could\s*not\s*be\s*found|this\s*video\s*(?:has\s*been|is)\s*(?:removed|deleted|unavailable)|oops!\s*sorry|404\s*not\s*found)/.test(combinedErr)) {
+                return JSON.stringify({ state: 'NOT_FOUND', captcha: '', title: title.slice(0, 80) });
               }
               if (/(network\s*error[!.\s]*please\s*reload|error\s*loading\s*(?:media|video|stream)|failed\s*to\s*load\s*video|gagal\s*memuat\s*video)/.test(combinedErr)) {
-                return JSON.stringify({ state: 'NETWORK_ERROR', captcha: '' });
+                return JSON.stringify({ state: 'NETWORK_ERROR', captcha: '', title: title.slice(0, 80) });
               }
             }
             function isVisible(el) {

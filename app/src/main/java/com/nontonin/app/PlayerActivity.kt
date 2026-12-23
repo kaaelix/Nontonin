@@ -214,6 +214,8 @@ class PlayerActivity : Activity() {
     private var captchaActive = false
     private var currentCaptchaType = ""
     private var lastCaptchaCheckAt = 0L
+    private var loadStartedAt = 0L
+    private var notFoundStreak = 0
     private var netErrorReloadedForGen = -1
     private var isVideoPlaying = false
     private var isBuffering = false
@@ -1283,6 +1285,8 @@ class PlayerActivity : Activity() {
         captchaActive = false
         currentCaptchaType = ""
         lastCaptchaCheckAt = 0L
+        loadStartedAt = System.currentTimeMillis()
+        notFoundStreak = 0
         isVideoPlaying = false
         isBuffering = false
         stallHintShown = false
@@ -1883,6 +1887,7 @@ class PlayerActivity : Activity() {
                 (notFoundServerIndices.isNotEmpty() && reason.contains("tidak ditemukan", ignoreCase = true))
             )
             if (allNotFound) {
+                android.util.Log.w("NontoninPlayer", "EXIT Stream mati semua: reason='$reason' tried=$triedServerIndices notFound=$notFoundServerIndices")
                 Toast.makeText(this, "Stream mati semua", Toast.LENGTH_LONG).show()
                 finish()
                 return
@@ -2221,12 +2226,19 @@ class PlayerActivity : Activity() {
                 val curSrvName = serverNames.getOrNull(serverIndex).orEmpty().ifBlank { "Server" }
                 when (st) {
                     "NOT_FOUND" -> {
-                        captchaActive = false
-                        notFoundServerIndices.add(serverIndex)
-                        autoFailoverToNextServer("$curSrvName: video tidak ditemukan")
+                        val elapsed = System.currentTimeMillis() - loadStartedAt
+                        notFoundStreak++
+                        android.util.Log.w("NontoninPlayer", "NOT_FOUND poll #$notFoundStreak (${elapsed}ms) srv='$curSrvName' title='${capObj.optString("title")}'")
+                        // Require 2 consecutive NOT_FOUND polls after initial load settle to prevent false-positive exit!
+                        if (elapsed >= 2000L && notFoundStreak >= 2) {
+                            captchaActive = false
+                            notFoundServerIndices.add(serverIndex)
+                            autoFailoverToNextServer("$curSrvName: video tidak ditemukan")
+                        }
                         return@evaluateJavascript
                     }
                     "NETWORK_ERROR" -> {
+                        notFoundStreak = 0
                         captchaActive = false
                         if (netErrorReloadedForGen != gen) {
                             netErrorReloadedForGen = gen
@@ -2238,6 +2250,7 @@ class PlayerActivity : Activity() {
                         return@evaluateJavascript
                     }
                     "CAPTCHA" -> {
+                        notFoundStreak = 0
                         val label = when (capType) {
                             "turnstile" -> "Cloudflare Turnstile"
                             "recaptcha" -> "Google reCAPTCHA"
@@ -2266,6 +2279,7 @@ class PlayerActivity : Activity() {
                         return@evaluateJavascript
                     }
                     else -> {
+                        notFoundStreak = 0
                         if (captchaActive) {
                             captchaActive = false
                             currentCaptchaType = ""
@@ -2994,10 +3008,20 @@ class PlayerActivity : Activity() {
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
                 if (request.isForMainFrame && !hasControllableVideo && !captchaActive) {
                     val code = errorResponse.statusCode
-                    if (code == 404 || code == 410) {
+                    val reqUrl = request.url?.toString().orEmpty()
+                    val isDoodUrl = MirrorSupport.identify(reqUrl).key == "dood" ||
+                        MirrorSupport.identify(serverUrls.getOrNull(serverIndex)).key == "dood"
+                    val isSameEmbedHost = allowedBaseDomain.isBlank() ||
+                        AdBlockFilter.isSameSite(allowedBaseDomain, reqUrl) ||
+                        MirrorSupport.identify(reqUrl).key == MirrorSupport.identify(serverUrls.getOrNull(serverIndex)).key
+                    if ((code == 404 || code == 410) && isSameEmbedHost) {
                         val curSrvName = serverNames.getOrNull(serverIndex).orEmpty().ifBlank { "Server" }
-                        notFoundServerIndices.add(serverIndex)
-                        autoFailoverToNextServer("$curSrvName: video tidak ditemukan ($code)")
+                        android.util.Log.w("NontoninPlayer", "HTTP $code on main frame srv='$curSrvName' url=$reqUrl isDood=$isDoodUrl")
+                        // For DoodStream, never trust a bare HTTP 404 alone (verify DOM via CHECK_CAPTCHA_OR_ERROR_JS first so a live player shell never exits!).
+                        if (!isDoodUrl) {
+                            notFoundServerIndices.add(serverIndex)
+                            autoFailoverToNextServer("$curSrvName: video tidak ditemukan ($code)")
+                        }
                     }
                 }
             }
@@ -3646,7 +3670,13 @@ class PlayerActivity : Activity() {
         handler.removeCallbacksAndMessages(null)
         hudOverlay.hideNow()
         releaseNativePlayer()
-        try { webView?.destroy() } catch (_: Exception) {}
+        webView?.let { wv ->
+            try { wv.stopLoading() } catch (_: Exception) {}
+            try { wv.loadUrl("about:blank") } catch (_: Exception) {}
+            try { (wv.parent as? ViewGroup)?.removeView(wv) } catch (_: Exception) {}
+            try { wv.removeAllViews() } catch (_: Exception) {}
+            try { wv.destroy() } catch (_: Exception) {}
+        }
         webView = null
         super.onDestroy()
     }

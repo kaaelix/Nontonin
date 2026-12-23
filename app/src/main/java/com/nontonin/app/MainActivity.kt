@@ -232,6 +232,8 @@ class MainActivity : Activity() {
     private val addedExtraCatKeys = LinkedHashSet<String>()
     private var extraCategoriesLoading = false
     private var extraRowsContainer: LinearLayout? = null
+    private var continueWatchingRowRef: LinearLayout? = null
+    private var continueWatchingInsertIdx: Int = -1
     private var extraShimmerRow: View? = null
     private var heroTextureView: TextureView? = null
     private var heroSurface: Surface? = null
@@ -663,16 +665,29 @@ class MainActivity : Activity() {
         launchScrim = null
         Lk21Client.init(this)
         if (::apiChip.isInitialized) apiChip.text = AppSettings.apiModeShortLabel(this)
-        // Always refresh Continue Watching row immediately when returning from PlayerActivity
+        // Always refresh Continue Watching row in-place when returning from PlayerActivity (NEVER rebuild the entire Home!)
         val cur = homeBundle
         if (cur != null && activeTab == Tab.HOME) {
             val freshHist = WatchHistoryStore.list(this)
             if (freshHist != cur.history) {
                 homeBundle = cur.copy(history = freshHist)
-                renderHome(homeBundle!!, autoFocusPlay = false)
-            } else {
-                resumeHeroVideoPlayback()
+                if (AppSettings.showContinueWatching(this)) {
+                    val oldRow = continueWatchingRowRef
+                    val parent = oldRow?.parent as? LinearLayout
+                    if (oldRow != null && parent != null) {
+                        val idx = parent.indexOfChild(oldRow)
+                        parent.removeViewAt(idx)
+                        val newRow = if (freshHist.isNotEmpty()) buildContinueWatchingRow(freshHist) else null
+                        if (newRow != null) parent.addView(newRow, idx)
+                        continueWatchingRowRef = newRow
+                    } else if (freshHist.isNotEmpty() && continueWatchingInsertIdx in 0..contentHost.childCount) {
+                        val newRow = buildContinueWatchingRow(freshHist)
+                        contentHost.addView(newRow, continueWatchingInsertIdx)
+                        continueWatchingRowRef = newRow
+                    }
+                }
             }
+            resumeHeroVideoPlayback()
             scheduleHeroAutoSlide(7000L)
         }
     }
@@ -2474,8 +2489,12 @@ class MainActivity : Activity() {
         }
 
         // 1. Continue Watching (16:9 widescreen directly beneath Hero fold!)
+        continueWatchingInsertIdx = contentHost.childCount
+        continueWatchingRowRef = null
         if (bundle.history.isNotEmpty() && AppSettings.showContinueWatching(this)) {
-            contentHost.addView(buildContinueWatchingRow(bundle.history))
+            val cwRow = buildContinueWatchingRow(bundle.history)
+            continueWatchingRowRef = cwRow
+            contentHost.addView(cwRow)
         }
 
         // 1b. Daftar Saya (My List) — only shown when user has saved bookmarks

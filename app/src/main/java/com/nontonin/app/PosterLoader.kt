@@ -87,7 +87,7 @@ object PosterLoader {
         val cacheKey = "lg:${url ?: ""}"
         target.tag = cacheKey
         if (url.isNullOrBlank()) {
-            target.setImageBitmap(null)
+            target.setImageDrawable(null)
             onLoaded?.invoke(false)
             return
         }
@@ -96,7 +96,7 @@ object PosterLoader {
             onLoaded?.invoke(true)
             return
         }
-        target.setImageBitmap(null)
+        target.setImageDrawable(null)
         pool.execute {
             val bmp = fetchOrReadDisk(url, 500, 220)
             if (bmp == null) {
@@ -187,7 +187,7 @@ object PosterLoader {
         val cacheKey = if (prefix.isNotEmpty()) "$prefix:$url" else (url ?: "")
         target.tag = cacheKey
         if (url.isNullOrBlank()) {
-            target.setImageBitmap(null)
+            target.setImageDrawable(null)
             return
         }
 
@@ -195,7 +195,7 @@ object PosterLoader {
             target.setImageBitmap(it)
             return
         }
-        if (reqW <= 400) target.setImageBitmap(null)
+        if (reqW <= 400) target.setImageDrawable(null)
 
         val shouldStart: Boolean
         synchronized(inFlight) {

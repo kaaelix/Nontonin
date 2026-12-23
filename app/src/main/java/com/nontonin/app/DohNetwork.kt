@@ -41,6 +41,7 @@ object DohNetwork {
 
     @Volatile private var provider: String = PROVIDER_ADGUARD
     @Volatile private var webProxyEnabled: Boolean = true
+    @Volatile private var adguardCooldownUntil: Long = 0L
     @Volatile private var proxyPort: Int = 0
     @Volatile private var serverSocket: ServerSocket? = null
 
@@ -151,12 +152,24 @@ object DohNetwork {
         }
 
         val endpoints = when (provider) {
-            PROVIDER_ADGUARD -> listOf(
-                "https://dns.adguard.com/resolve?name=%s&type=A",
-                "https://dns.adguard-dns.com/resolve?name=%s&type=A"
-            )
+            PROVIDER_ADGUARD -> {
+                val googleFb = listOf(
+                    "https://8.8.8.8/resolve?name=%s&type=A",
+                    "https://dns.google/resolve?name=%s&type=A"
+                )
+                // If ISP resets/blocks AdGuard DoH, skip straight to Google DoH for 60s instead of stalling 2x3.5s per host!
+                if (now < adguardCooldownUntil) {
+                    googleFb
+                } else {
+                    listOf(
+                        "https://dns.adguard.com/resolve?name=%s&type=A",
+                        "https://dns.adguard-dns.com/resolve?name=%s&type=A"
+                    ) + googleFb
+                }
+            }
             PROVIDER_GOOGLE -> listOf(
                 "https://8.8.8.8/resolve?name=%s&type=A",
+                "https://dns.google/resolve?name=%s&type=A",
                 "https://8.8.4.4/resolve?name=%s&type=A"
             )
             else -> emptyList()
@@ -171,6 +184,8 @@ object DohNetwork {
                 }
                 dnsCache[clean] = DnsEntry(res.first, now + ttlMs)
                 return res.first
+            } else if (provider == PROVIDER_ADGUARD && tpl.contains("adguard-dns.com")) {
+                adguardCooldownUntil = System.currentTimeMillis() + 60_000L
             }
         }
 
