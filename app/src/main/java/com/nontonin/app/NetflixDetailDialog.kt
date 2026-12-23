@@ -609,6 +609,10 @@ class NetflixDetailDialog(
             handler.post {
                 if (!dialog.isShowing || activity.isFinishing || activity.isDestroyed || detailTrailerKey != ytKey) return@post
                 if (!detailTrailerTex.isAvailable || detailTrailerTex.surfaceTexture == null) return@post
+                if (fb.localPath == null && fb.remoteUrl != null && fb.audioUrl != null) {
+                    playDetailWithExoPlayer(ytKey, fb.remoteUrl, fb.audioUrl)
+                    return@post
+                }
                 try {
                     val surf = Surface(detailTrailerTex.surfaceTexture!!)
                     detailSurface = surf

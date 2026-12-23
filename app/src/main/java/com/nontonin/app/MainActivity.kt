@@ -3770,7 +3770,11 @@ class MainActivity : Activity() {
                                                     val fb = TrailerStreamResolver.resolveFallback(this@MainActivity, ytKey) ?: return@execute
                                                     handler.post {
                                                         if (activeTab == tabSnapHero && !detailDialogOpen && heroIdx.coerceIn(0, pool.lastIndex) == safeIdx && (activePreviewKey.isBlank() || activePreviewKey == item.link)) {
-                                                            startVideo(fb.localPath, fb.remoteUrl)
+                                                            if (fb.localPath == null && fb.remoteUrl != null && fb.audioUrl != null) {
+                                                                playHeroWithExoPlayer(ytKey, fb.remoteUrl, fb.audioUrl, tvVideo, bgImg)
+                                                            } else {
+                                                                startVideo(fb.localPath, fb.remoteUrl)
+                                                            }
                                                         }
                                                     }
                                                 }

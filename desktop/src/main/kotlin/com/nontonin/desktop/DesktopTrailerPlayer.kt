@@ -285,11 +285,13 @@ fun rememberBackgroundTrailerFrame(
     streamUrl: String,
     enabled: Boolean,
     muted: Boolean = false,
-    preloadedFrame: ImageBitmap? = null
+    preloadedFrame: ImageBitmap? = null,
+    audioStreamUrl: String? = null
 ): Pair<ImageBitmap?, Boolean> {
     var frame by remember(streamUrl, preloadedFrame) { mutableStateOf(preloadedFrame) }
     var playing by remember(streamUrl, preloadedFrame) { mutableStateOf(preloadedFrame != null) }
     val audio = remember { DesktopPcmAudioPlayer() }
+    val effectiveAudioUrl = audioStreamUrl?.takeIf { it.isNotBlank() } ?: streamUrl
 
     // Video decode lifecycle (kept separate so toggling mute never restarts the video!)
     DisposableEffect(streamUrl, enabled, preloadedFrame) {
@@ -309,11 +311,11 @@ fun rememberBackgroundTrailerFrame(
     }
 
     // Audio lifecycle (single owner — starts exactly once when unmuted, stops immediately on mute/dispose!)
-    DisposableEffect(streamUrl, enabled, muted, preloadedFrame) {
+    DisposableEffect(effectiveAudioUrl, enabled, muted, preloadedFrame) {
         audio.setMuted(muted)
-        if (!muted && enabled && streamUrl.isNotBlank() && preloadedFrame == null) {
+        if (!muted && enabled && effectiveAudioUrl.isNotBlank() && preloadedFrame == null) {
             audio.setVolume(0.75f)
-            audio.start(streamUrl = streamUrl, loop = true)
+            audio.start(streamUrl = effectiveAudioUrl, loop = true)
         } else {
             audio.stop()
         }

@@ -400,6 +400,14 @@ object TrailerStreamResolver {
                 return PlaybackSource(remoteUrl = npUrl, headers = getStreamHeaders(npUrl))
             }
         }
+        // URL-cache-only direct fallback: client plays directly from user IP & merges MP4+audio via ExoPlayer MergingMediaSource
+        if (!SnapAnyTrailerClient.isCoolingDown()) {
+            val direct = SnapAnyTrailerClient.extractDirectViaWorker(key)
+            if (direct != null) {
+                Log.d(TAG, "Fallback resolved $key via worker-direct (${direct.quality}, audio=${direct.audioUrl != null}) in ${System.currentTimeMillis() - startedMs}ms")
+                return PlaybackSource(remoteUrl = direct.videoUrl, audioUrl = direct.audioUrl)
+            }
+        }
         val winner = AtomicReference<String?>(null)
         val winnerSrc = AtomicReference<String>("")
         val tasks = mutableListOf<Pair<String, () -> String?>>()

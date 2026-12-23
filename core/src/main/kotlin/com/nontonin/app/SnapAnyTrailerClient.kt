@@ -16,6 +16,7 @@ import javax.crypto.spec.SecretKeySpec
 object SnapAnyTrailerClient {
     private const val TAG = "TrailerClient"
     private const val WORKER_TRAILER_URL = "https://nontonin.sera.ai.id/trailer?v="
+    private const val WORKER_TRAILER_DIRECT_URL = "https://nontonin.sera.ai.id/trailer/direct?v="
     private const val WORKER_TRAILER_MP4_BASE = "https://nontonin.sera.ai.id/trailer/"
     private const val CACHE_TTL_MS = 20 * 60_000L
     private const val COOLDOWN_MS = 2 * 60_000L
@@ -50,6 +51,7 @@ object SnapAnyTrailerClient {
 
     fun clearCache() {
         pairCache.clear()
+        directCache.clear()
         failedDirectKeys.clear()
         warmedEdgeKeys.clear()
         cooldownUntilMs = 0L
@@ -134,6 +136,50 @@ object SnapAnyTrailerClient {
             pair
         } catch (t: Throwable) {
             NontoninPlatform.logW(TAG, "Trailer endpoint error for $key: ${t.javaClass.simpleName}: ${t.message}")
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private val directCache = ConcurrentHashMap<String, CacheItem>()
+
+    /**
+     * URL-cache-only resolver via Worker `/trailer/direct` (`ytstream` -> `yt-api`).
+     * Worker caches only the googlevideo URL JSON (no video proxied through Worker/Vercel);
+     * each client player streams directly from the user's own IP (and merges video+audio if separate).
+     */
+    fun extractDirectViaWorker(youtubeKey: String, sourceHint: String? = null): StreamPair? {
+        val key = youtubeKey.trim()
+        if (!YT_KEY_RE.matches(key) || isCoolingDown()) return null
+        val now = System.currentTimeMillis()
+        directCache[key]?.let { if (it.expiresAt > now) return it.pair }
+        val hintQs = sourceHint?.trim()?.takeIf { it.isNotBlank() }?.let { "&$it" }.orEmpty()
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("$WORKER_TRAILER_DIRECT_URL$key$hintQs").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4_000
+                readTimeout = 10_000
+                setRequestProperty("Accept", "application/json")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                NontoninPlatform.logW(TAG, "Direct trailer endpoint HTTP $code for $key")
+                return null
+            }
+            val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            val root = JSONObject(body)
+            if (!root.optBoolean("ok", false)) return null
+            val videoUrl = root.optString("videoUrl", "").trim()
+            if (!videoUrl.startsWith("http")) return null
+            val audioUrl = root.optString("audioUrl", "").trim().takeIf { it.startsWith("http") }
+            val quality = root.optString("quality", "mp4")
+            val pair = StreamPair(videoUrl = videoUrl, audioUrl = audioUrl, quality = quality)
+            directCache[key] = CacheItem(now + 15 * 60_000L, pair)
+            pair
+        } catch (t: Throwable) {
+            NontoninPlatform.logW(TAG, "Direct trailer endpoint error for $key: ${t.javaClass.simpleName}: ${t.message}")
             null
         } finally {
             conn?.disconnect()
