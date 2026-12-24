@@ -33,7 +33,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "Nontonin"
-            packageVersion = "2.0.0"
+            packageVersion = "2.1.0"
             description = "Nontonin Desktop"
             vendor = "Kaaelix"
             includeAllModules = true
@@ -58,4 +58,18 @@ tasks.register<JavaExec>("renderPreview") {
     description = "Render headless Skia screenshots of Nontonin Desktop UI"
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.nontonin.desktop.PreviewRendererKt")
+}
+
+tasks.register<JavaExec>("renderNobarPreview") {
+    group = "verification"
+    description = "Render headless Skia screenshots of Nontonin Desktop Nobar UI"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.nontonin.desktop.NobarPreviewRendererKt")
+}
+
+tasks.register<JavaExec>("renderUpdatePreview") {
+    group = "verification"
+    description = "Render headless Skia screenshots of Nontonin Desktop Update UI"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.nontonin.desktop.UpdatePreviewRendererKt")
 }

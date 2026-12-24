@@ -339,9 +339,9 @@ object DesktopStateStore {
 }
 
 object NontoninDesktopApi {
-    private const val META_BASE = "https://nontonin.sera.ai.id/3"
+    private const val META_BASE = "https://api-cdn.sera.ai.id/3"
     private const val HEALTH_URL = "https://nontonin.sera.ai.id/health"
-    private const val TRAILER_MP4_BASE = "https://nontonin.sera.ai.id/trailer/"
+    private const val TRAILER_MP4_BASE = "https://api-cdn.sera.ai.id/trailer/"
     private const val ANILIST_URL = "https://graphql.anilist.co"
     private const val IMG_POSTER = "https://image.tmdb.org/t/p/w500"
     private const val IMG_BACKDROP = "https://image.tmdb.org/t/p/w1280"

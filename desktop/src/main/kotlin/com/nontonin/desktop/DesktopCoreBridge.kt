@@ -32,7 +32,7 @@ object DesktopCoreBridge {
         NontoninPlatform.onClearNetworkCache = { DesktopDohNetwork.clearCache() }
         NontoninPlatform.onInvalidateHost = { host -> DesktopDohNetwork.invalidate(host) }
         DesktopDohNetwork.prefetchHosts(
-            listOf("lk21.de", "drama.mu", "tv.nontondrama.vip", "tv1.nontondrama.vip", "nontonin.sera.ai.id", "v21.animasu.dog")
+            listOf("lk21.de", "drama.mu", "tv.nontondrama.vip", "tv1.nontondrama.vip", "api-cdn.sera.ai.id", "nontonin.sera.ai.id", "v21.animasu.dog")
         )
 
         Lk21Client.configure(
@@ -43,12 +43,13 @@ object DesktopCoreBridge {
             nextToken = ""
         )
 
-        IdMoviesClient.proxyBaseUrl = "https://nontonin.sera.ai.id"
+        // Route read-only API calls through Gcore CDN (api-cdn.sera.ai.id) so cache HITs use 0 Worker quota.
+        IdMoviesClient.proxyBaseUrl = "https://api-cdn.sera.ai.id"
         AnimasuClient.aliasResolver = { q ->
             var conn: HttpURLConnection? = null
             try {
                 val enc = URLEncoder.encode(q, "UTF-8")
-                conn = (URI("https://nontonin.sera.ai.id/anilist?q=$enc").toURL().openConnection() as HttpURLConnection).apply {
+                conn = (URI("https://api-cdn.sera.ai.id/anilist?q=$enc").toURL().openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 4_000
                     readTimeout = 5_000

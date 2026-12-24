@@ -10,14 +10,14 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Fast YouTube trailer resolver using Nontonin edge-cached endpoint (`nontonin.sera.ai.id/trailer`).
+ * Fast YouTube trailer resolver using Nontonin edge-cached endpoint (`api-cdn.sera.ai.id/trailer`, Gcore CDN in front of Worker).
  * All upstream signing secrets stay strictly inside Cloudflare Worker Secrets (zero secrets in APK).
  */
 object SnapAnyTrailerClient {
     private const val TAG = "TrailerClient"
-    private const val WORKER_TRAILER_URL = "https://nontonin.sera.ai.id/trailer?v="
-    private const val WORKER_TRAILER_DIRECT_URL = "https://nontonin.sera.ai.id/trailer/direct?v="
-    private const val WORKER_TRAILER_MP4_BASE = "https://nontonin.sera.ai.id/trailer/"
+    private const val WORKER_TRAILER_URL = "https://api-cdn.sera.ai.id/trailer?v="
+    private const val WORKER_TRAILER_DIRECT_URL = "https://api-cdn.sera.ai.id/trailer/direct?v="
+    private const val WORKER_TRAILER_MP4_BASE = "https://api-cdn.sera.ai.id/trailer/"
     private const val CACHE_TTL_MS = 20 * 60_000L
     private const val COOLDOWN_MS = 2 * 60_000L
     private const val DIRECT_FAIL_COOLDOWN_MS = 90_000L

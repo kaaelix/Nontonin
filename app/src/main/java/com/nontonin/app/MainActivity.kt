@@ -573,16 +573,131 @@ class MainActivity : Activity() {
         Lk21Client.init(this)
         PosterLoader.init(this)
         DohNetwork.prefetchHosts(
-            listOf("lk21.de", "tv14.lk21official.cc", "drama.mu", "tv.nontondrama.vip", "tv1.nontondrama.vip", "nontonin.sera.ai.id", "api.themoviedb.org", "image.tmdb.org")
+            listOf("lk21.de", "tv14.lk21official.cc", "drama.mu", "tv.nontondrama.vip", "tv1.nontondrama.vip", "api-cdn.sera.ai.id", "nontonin.sera.ai.id", "api.themoviedb.org", "image.tmdb.org")
         )
         TrailerStreamResolver.warmUp(this)
         UiStyle.applySystemBarStyle(this)
 
         buildShell()
+        setupNobarLobbyHooks()
         if (savedInstanceState == null) {
             showIntroSplash()
         }
         loadHome(showSkeleton = true)
+        NobarDialog.handleDeepLink(this, intent?.data)
+        handler.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                AppUpdater.checkAndPrompt(this, !isCompact())
+            }
+        }, 1500L)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        NobarDialog.handleDeepLink(this, intent?.data)
+    }
+
+    private var nobarLobbyBar: LinearLayout? = null
+    private var nobarLobbyText: TextView? = null
+
+    private fun setupNobarLobbyHooks() {
+        NobarLobbyManager.onStateChanged = {
+            runOnUiThread { refreshNobarLobbyBar() }
+        }
+        NobarLobbyManager.onToast = { msg ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+        NobarLobbyManager.onMediaSelectedByHost = { media, playback, byName ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && !NobarLobbyManager.playerActive) {
+                    Toast.makeText(this, "$byName memilih ${media.title}", Toast.LENGTH_SHORT).show()
+                    val info = NobarRoomInfo(
+                        code = NobarLobbyManager.code,
+                        hostId = NobarLobbyManager.hostId,
+                        hostName = NobarLobbyManager.members.firstOrNull { it.isHost }?.name ?: byName,
+                        controlMode = NobarLobbyManager.controlMode,
+                        memberCount = NobarLobbyManager.members.size,
+                        media = media,
+                        playback = playback,
+                        serverTime = System.currentTimeMillis()
+                    )
+                    NobarDialog.launchFromRoomInfo(this, info, NobarLobbyManager.myName, NobarLobbyManager.myClientId)
+                }
+            }
+        }
+        refreshNobarLobbyBar()
+    }
+
+    private fun refreshNobarLobbyBar() {
+        if (!NobarLobbyManager.isActive) {
+            nobarLobbyBar?.visibility = View.GONE
+            return
+        }
+        var bar = nobarLobbyBar
+        if (bar == null) {
+            val tv = TextView(this).apply {
+                setTextColor(Color.WHITE)
+                textSize = 12.5f
+                typeface = UiStyle.fontBody(this@MainActivity, 600)
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            nobarLobbyText = tv
+            fun barBtn(label: String, bgHex: String, fgHex: String, onClick: () -> Unit) = TextView(this).apply {
+                text = label
+                setTextColor(Color.parseColor(fgHex))
+                textSize = 12f
+                typeface = UiStyle.fontBody(this@MainActivity, 700)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(6)
+                }
+                setOnClickListener { NetflixMotion.bounceClick(this, onClick) }
+                NetflixMotion.attachTvFocus(
+                    this,
+                    UiStyle.roundedBox(this@MainActivity, bgHex, "#00000000", 6, 1),
+                    UiStyle.roundedBox(this@MainActivity, bgHex, "#FFFFFF", 6, 2),
+                    scale = 1.04f
+                )
+            }
+            bar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = UiStyle.roundedBox(this@MainActivity, "#F4161619", "#2E2E34", 10, 1)
+                setPadding(dp(14), dp(10), dp(10), dp(10))
+                elevation = dp(20).toFloat()
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM
+                ).apply {
+                    val mH = if (isCompact()) dp(12) else dp(48)
+                    val mB = if (isCompact()) dp(68) else dp(20)
+                    setMargins(mH, 0, mH, mB)
+                }
+                addView(tv)
+                addView(barBtn("Grup", "#FFFFFF", "#000000") { NobarDialog.showLobbyDialog(this@MainActivity) })
+                addView(barBtn("Salin Link", "#27272C", "#FFFFFF") { NobarDialog.copyJoinLink(this@MainActivity, NobarLobbyManager.code) })
+                addView(barBtn("Keluar", "#27272C", "#F87171") { NobarLobbyManager.leave() })
+            }
+            rootFrame.addView(bar)
+            nobarLobbyBar = bar
+        }
+        val count = NobarLobbyManager.members.size.coerceAtLeast(if (NobarLobbyManager.connected) 1 else 0)
+        val cm = NobarLobbyManager.currentMedia
+        val status = when {
+            !NobarLobbyManager.connected -> "Menghubungkan..."
+            cm != null -> cm.title
+            NobarLobbyManager.isHost -> "Pilih film untuk mulai"
+            else -> "Menunggu host"
+        }
+        nobarLobbyText?.text = "Grup ${NobarLobbyManager.code}  ·  $count orang  ·  $status"
+        bar.visibility = View.VISIBLE
+        bar.bringToFront()
     }
 
     private fun showIntroSplash() {
@@ -660,6 +775,9 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        AppUpdater.resumePendingInstall(this)
+        NobarLobbyManager.reconnectIfNeeded()
+        refreshNobarLobbyBar()
         DiscordPresenceClient.clearPresenceIfNotTest()
         NetflixMotion.resetZoomState(rootFrame, launchScrim)
         launchScrim = null
@@ -1346,6 +1464,50 @@ class MainActivity : Activity() {
             (searchIconBtn.getChildAt(0) as? ImageView)?.setColorFilter(if (hasFocus) Color.BLACK else Color.WHITE)
             if (hasFocus) setTvTopBarVisible(true)
         }
+        // Clean Nobar button for Android TV (vector icon + label, monochrome Netflix style)
+        val tvNobarIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_nobar)
+            setColorFilter(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) }
+        }
+        val tvNobarText = TextView(this).apply {
+            text = "Nobar"
+            setTextColor(Color.WHITE)
+            textSize = 12.5f
+            typeface = UiStyle.fontBody(this@MainActivity, 600)
+        }
+        val tvNobarBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(13), dp(0), dp(14), dp(0))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(34)
+            ).apply { marginEnd = dp(8) }
+            addView(tvNobarIcon)
+            addView(tvNobarText)
+            setOnClickListener {
+                NetflixMotion.bounceClick(this) {
+                    NobarDialog.showHubDialog(this@MainActivity)
+                }
+            }
+        }
+        NetflixMotion.attachTvFocus(
+            tvNobarBtn,
+            UiStyle.roundedBox(this, "#99141418", "#33FFFFFF", 99, 1),
+            UiStyle.roundedBox(this, "#FFFFFF", "#FFFFFF", 99, 2),
+            scale = 1.07f
+        )
+        val prevNobarF = tvNobarBtn.onFocusChangeListener
+        tvNobarBtn.setOnFocusChangeListener { fv, hasFocus ->
+            prevNobarF?.onFocusChange(fv, hasFocus)
+            val fg = if (hasFocus) Color.BLACK else Color.WHITE
+            tvNobarIcon.setColorFilter(fg)
+            tvNobarText.setTextColor(fg)
+            if (hasFocus) setTvTopBarVisible(true)
+        }
+        rightWrap.addView(tvNobarBtn)
+
         tvTopIconBtns[Tab.SEARCH] = searchIconBtn
         rightWrap.addView(searchIconBtn)
 
@@ -1675,7 +1837,45 @@ class MainActivity : Activity() {
             })
         }
 
-        // Right actions: Search, Settings
+        // Right actions: Nobar, Search, Settings
+        val nobarBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(if (compact) 10 else 12), dp(6), dp(if (compact) 11 else 13), dp(6))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_nobar)
+                setColorFilter(Color.WHITE)
+                layoutParams = LinearLayout.LayoutParams(dp(if (compact) 15 else 16), dp(if (compact) 15 else 16)).apply {
+                    marginEnd = dp(5)
+                }
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Nobar"
+                setTextColor(Color.WHITE)
+                textSize = if (compact) 11.5f else 12.5f
+                typeface = UiStyle.fontBody(this@MainActivity, 600)
+            })
+            setOnClickListener {
+                NetflixMotion.bounceClick(this) {
+                    NobarDialog.showHubDialog(this@MainActivity)
+                }
+            }
+        }
+        NetflixMotion.attachTvFocus(
+            nobarBtn,
+            UiStyle.roundedBox(this, "#99141418", "#33FFFFFF", 99, 1),
+            UiStyle.roundedBox(this, "#FFFFFF", "#FFFFFF", 99, 2),
+            scale = 1.06f
+        )
+        val prevMobNobarF = nobarBtn.onFocusChangeListener
+        nobarBtn.setOnFocusChangeListener { fv, hasFocus ->
+            prevMobNobarF?.onFocusChange(fv, hasFocus)
+            val fg = if (hasFocus) Color.BLACK else Color.WHITE
+            (nobarBtn.getChildAt(0) as? ImageView)?.setColorFilter(fg)
+            (nobarBtn.getChildAt(1) as? TextView)?.setTextColor(fg)
+        }
+        row.addView(nobarBtn)
+        row.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
         row.addView(buildHeaderIconBtn(R.drawable.ic_search) {
             if (activeTab == Tab.SEARCH) switchTab(Tab.HOME) else openSearchScreen()
         })

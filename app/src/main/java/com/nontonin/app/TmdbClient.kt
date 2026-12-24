@@ -165,7 +165,7 @@ object TmdbClient {
         val key = "$tmdbId|$seasonNumber"
         seasonStillsCache[key]?.let { return it }
         val apiKey = AppSettings.tmdbApiKey(context)
-        val base = if (apiKey.isNotBlank()) API_BASE else AppSettings.DEFAULT_TMDB_PROXY_BASE
+        val base = if (apiKey.isNotBlank()) API_BASE else "https://api-cdn.sera.ai.id/3"
         if (base.isBlank()) return emptyMap()
         val keyParam = if (apiKey.isNotBlank()) "api_key=$apiKey&" else ""
         val json = getJson("$base/tv/$tmdbId/season/$seasonNumber?${keyParam}language=en-US")
@@ -317,7 +317,7 @@ object TmdbClient {
         val yearParam = if (year.length == 4) {
             if (kind == "tv") "&first_air_date_year=$year" else "&year=$year"
         } else ""
-        val base = if (apiKey.isNotBlank()) API_BASE else AppSettings.DEFAULT_TMDB_PROXY_BASE
+        val base = if (apiKey.isNotBlank()) API_BASE else "https://api-cdn.sera.ai.id/3"
         if (base.isBlank()) return null
         val keyParam = if (apiKey.isNotBlank()) "api_key=$apiKey&" else ""
         var json = getJson("$base/search/$kind?${keyParam}query=$q&include_adult=false$yearParam")

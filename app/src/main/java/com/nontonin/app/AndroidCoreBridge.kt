@@ -1,8 +1,10 @@
 package com.nontonin.app
 
 import android.content.Context
+import android.net.http.HttpResponseCache
 import android.util.Log
 import android.webkit.CookieManager
+import java.io.File
 
 /**
  * Tracks whether a WebView has actually been instantiated in this process.
@@ -30,6 +32,12 @@ fun Lk21Client.init(context: Context) {
         else try { CookieManager.getInstance().getCookie(rawUrl).orEmpty() } catch (_: Throwable) { "" }
     }
     CronetNetwork.init(context)
+    try {
+        if (HttpResponseCache.getInstalled() == null) {
+            val cacheDir = File(context.applicationContext.cacheDir, "http_api_cache")
+            HttpResponseCache.install(cacheDir, 16L * 1024L * 1024L)
+        }
+    } catch (_: Throwable) {}
     NontoninPlatform.connectionOpener = { rawUrl ->
         if (rawUrl.contains("streamtape.", ignoreCase = true)) {
             CronetNetwork.openConnection(rawUrl) ?: DohNetwork.openConnection(rawUrl)
@@ -39,8 +47,10 @@ fun Lk21Client.init(context: Context) {
     }
     NontoninPlatform.onClearNetworkCache = { DohNetwork.clearCache() }
     NontoninPlatform.onInvalidateHost = { host -> DohNetwork.invalidate(host) }
-    AniListClient.proxyBaseUrl = AppSettings.DEFAULT_TMDB_PROXY_BASE.removeSuffix("/3").trimEnd('/')
-    IdMoviesClient.proxyBaseUrl = AppSettings.DEFAULT_TMDB_PROXY_BASE.removeSuffix("/3").trimEnd('/')
+    // Route read-only API calls through Gcore CDN (api-cdn.sera.ai.id) so cache HITs use 0 Worker quota.
+    // Nobar WebSocket/create/join stays direct on nontonin.sera.ai.id.
+    AniListClient.proxyBaseUrl = "https://api-cdn.sera.ai.id"
+    IdMoviesClient.proxyBaseUrl = "https://api-cdn.sera.ai.id"
     AnimasuClient.aliasResolver = { q ->
         val res = AniListClient.fetchResult(q)
         if (res != null) {

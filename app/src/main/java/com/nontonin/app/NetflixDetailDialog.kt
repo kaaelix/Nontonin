@@ -795,8 +795,10 @@ class NetflixDetailDialog(
         val hasResume = hasSavedEp || hasMoviePos
         val targetIdx = if (hasSavedEp) resumeIdx else 0
 
+        val lockedGuest = NobarLobbyManager.isLockedForGuest
         val primaryLabel = when {
             loading -> "Memuat…"
+            lockedGuest -> "Menunggu Host"
             hasSavedEp -> {
                 val epNo = eps[resumeIdx].episodeNo.takeIf { it > 0 } ?: (resumeIdx + 1)
                 val sNum = cleanSeasonNum(selectedSeason)
@@ -809,10 +811,14 @@ class NetflixDetailDialog(
         }
 
         val playBtn = buildPillBtn(primaryLabel, R.drawable.ic_play, "#FFFFFF", "#000000", "#E50914") {
+            if (lockedGuest) {
+                Toast.makeText(activity, "Mode Host saja — hanya host yang dapat memilih film", Toast.LENGTH_SHORT).show()
+                return@buildPillBtn
+            }
             if (d != null && !loading) launchPlay(targetIdx, restart = false, triggerView = ctaRow.getChildAt(0))
         }
         playBtn.isEnabled = d != null && !loading
-        playBtn.alpha = if (playBtn.isEnabled) 1f else 0.55f
+        playBtn.alpha = if (playBtn.isEnabled && !lockedGuest) 1f else 0.5f
         if (hasResume && !loading && isCompactMode) {
             playBtn.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -859,6 +865,48 @@ class NetflixDetailDialog(
         ctaRow.addView(favBtn)
 
         if (!loading && d != null) {
+            ctaRow.addView(spaceW(dp(8)))
+            val inGroupAndCanControl = NobarLobbyManager.isActive && NobarLobbyManager.canControl
+            val nobarLabel = if (inGroupAndCanControl) "Putar di Grup" else "Nobar"
+            val nobarBtn = buildPillBtn(nobarLabel, 0, "#26262B", "#FFFFFF", "#FFFFFF") {
+                if (NobarLobbyManager.isLockedForGuest) {
+                    Toast.makeText(activity, "Mode Host saja — hanya host yang dapat memilih film", Toast.LENGTH_SHORT).show()
+                    return@buildPillBtn
+                }
+                val ep = eps.getOrNull(targetIdx)
+                val media = NobarMedia(
+                    title = d.title.ifBlank { item.title },
+                    subtitle = if (d.isSeries && ep != null) "Ep ${ep.episodeNo}" else item.year.orEmpty(),
+                    link = item.link,
+                    poster = d.poster ?: item.thumbnail.orEmpty(),
+                    isSeries = d.isSeries,
+                    season = selectedSeason,
+                    episode = ep?.episodeNo?.takeIf { it > 0 }?.toString().orEmpty(),
+                    episodeTitle = ep?.title.orEmpty(),
+                    serverIndex = selectedServer,
+                    serverNames = d.players.map { it.name },
+                    serverUrls = d.players.map { it.embedUrl },
+                    isAnime = item.link.contains("otakudesu", true) || item.link.contains("anime", true)
+                )
+                if (!NobarLobbyManager.isActive) {
+                    NobarDialog.showHubDialog(
+                        activity,
+                        initialTab = 0,
+                        pendingMedia = media,
+                        pendingPosMs = posMs,
+                        onMediaLaunched = {
+                            stopDetailTrailer()
+                            dialog.dismiss()
+                        }
+                    )
+                    return@buildPillBtn
+                }
+                NobarLobbyManager.selectMediaAndLaunch(activity, media, posMs) {
+                    stopDetailTrailer()
+                    dialog.dismiss()
+                }
+            }
+            ctaRow.addView(nobarBtn)
             playBtn.post { playBtn.requestFocus() }
         }
     }
@@ -1641,7 +1689,19 @@ class NetflixDetailDialog(
         }
     }
 
-    private fun launchPlay(epIdx: Int, restart: Boolean, triggerView: View? = null) {
+    private fun launchPlay(
+        epIdx: Int,
+        restart: Boolean,
+        triggerView: View? = null,
+        nobarCode: String = "",
+        nobarName: String = "",
+        nobarClientId: String = "",
+        nobarIsHost: Boolean = false
+    ) {
+        if (NobarLobbyManager.isLockedForGuest && nobarCode.isBlank()) {
+            Toast.makeText(activity, "Mode Host saja — hanya host yang dapat memilih film", Toast.LENGTH_SHORT).show()
+            return
+        }
         stopDetailTrailer()
         val d = detail ?: return
         val eps = currentEpisodes()
@@ -1692,6 +1752,12 @@ class NetflixDetailDialog(
                 putStringArrayListExtra("serverUrls", ArrayList(players.map { it.embedUrl }))
                 putStringArrayListExtra("serverReferers", ArrayList(players.map { it.referer }))
                 putExtra("serverIndex", srvIdx)
+                if (nobarCode.isNotBlank()) {
+                    putExtra(NobarDialog.EXTRA_NOBAR_CODE, nobarCode)
+                    putExtra(NobarDialog.EXTRA_NOBAR_NAME, nobarName)
+                    putExtra(NobarDialog.EXTRA_NOBAR_CLIENT_ID, nobarClientId)
+                    putExtra(NobarDialog.EXTRA_NOBAR_IS_HOST, nobarIsHost)
+                }
             }
             activity.startActivity(intent)
             @Suppress("DEPRECATION")

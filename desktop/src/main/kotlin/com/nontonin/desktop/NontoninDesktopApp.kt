@@ -1,5 +1,6 @@
 package com.nontonin.desktop
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -63,6 +64,7 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
@@ -200,11 +202,24 @@ fun NontoninDesktopApp(
         val episode: DesktopEpisode?,
         val episodes: List<DesktopEpisode>,
         val seasonKey: String,
-        val startSec: Int
+        val startSec: Int,
+        val nobar: DesktopNobarLaunch? = null
     )
     var activePlayback by remember { mutableStateOf<ActivePlayback?>(null) }
 
     var showSettings by remember { mutableStateOf(false) }
+    var showNobarHub by remember { mutableStateOf(false) }
+    var showNobarLobby by remember { mutableStateOf(false) }
+    var nobarGroup by remember { mutableStateOf<DesktopNobarLaunch?>(null) }
+    var lobbyConnected by remember { mutableStateOf(false) }
+    var lobbyIsHost by remember { mutableStateOf(false) }
+    var lobbyMode by remember { mutableStateOf(com.nontonin.app.NobarClient.MODE_HOST) }
+    var lobbyMediaTitle by remember { mutableStateOf("") }
+    var lobbyMembers by remember { mutableStateOf<List<com.nontonin.app.NobarMember>>(emptyList()) }
+    var lobbyChat by remember { mutableStateOf<List<com.nontonin.app.NobarChatMessage>>(emptyList()) }
+    var lobbySessionRef by remember { mutableStateOf<com.nontonin.app.NobarSession?>(null) }
+    var showNobarJoin by remember { mutableStateOf(false) }
+    var nobarCreateTarget by remember { mutableStateOf<Triple<com.nontonin.app.NobarMedia, Long, (DesktopNobarLaunch) -> Unit>?>(null) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
 
     val homeListState = rememberLazyListState()
@@ -360,7 +375,11 @@ fun NontoninDesktopApp(
         item: DesktopMediaItem,
         chosenServer: DesktopServer? = null,
         episode: DesktopEpisode? = null,
-        knownScraped: DesktopScrapedDetail? = null
+        knownScraped: DesktopScrapedDetail? = null,
+        nobar: DesktopNobarLaunch? = null,
+        overrideStartSec: Int? = null,
+        overrideSeasonKey: String? = null,
+        overrideEpisodeNo: Int? = null
     ) {
         if (playingStatus) return
         playingStatus = true
@@ -372,11 +391,21 @@ fun NontoninDesktopApp(
                 val sc = knownScraped ?: DesktopScraper.resolveItemSource(item).detail
                 val rec = DesktopStateStore.getHistory(item.id)
                 val seasonKey = episode?.season
+                    ?: overrideSeasonKey?.takeIf { k -> k.isNotBlank() && sc?.seasons?.containsKey(k) == true }
+                    ?: overrideSeasonKey?.takeIf { it.isNotBlank() }?.let { want ->
+                        sc?.seasons?.keys?.firstOrNull { it.contains(want, ignoreCase = true) }
+                    }
                     ?: rec?.seasonKey?.takeIf { sc?.seasons?.containsKey(it) == true }
                     ?: sc?.seasons?.keys?.firstOrNull().orEmpty()
                 val episodes = if (seasonKey.isNotBlank()) sc?.seasons?.get(seasonKey).orEmpty() else emptyList()
                 val targetEp = episode ?: if (sc?.isSeries == true && episodes.isNotEmpty()) {
-                    episodes.firstOrNull { rec != null && it.number == rec.episodeNo } ?: episodes.first()
+                    when {
+                        overrideEpisodeNo != null && overrideEpisodeNo > 0 ->
+                            episodes.firstOrNull { it.number == overrideEpisodeNo } ?: episodes.first()
+                        rec != null ->
+                            episodes.firstOrNull { it.number == rec.episodeNo } ?: episodes.first()
+                        else -> episodes.first()
+                    }
                 } else null
                 val serverList = if (targetEp != null) {
                     DesktopScraper.fetchEpisodePlayers(targetEp.url).ifEmpty { sc?.players.orEmpty() }
@@ -393,7 +422,7 @@ fun NontoninDesktopApp(
                 val playable = DesktopScraper.resolvePlayableStream(targetServer)
                 val elapsed = System.currentTimeMillis() - startedAt
                 if (elapsed < 240L) delay(240L - elapsed)
-                val startSec = if (rec != null && (targetEp == null || rec.episodeNo == targetEp.number)) rec.positionSec else 0
+                val startSec = overrideStartSec ?: if (rec != null && (targetEp == null || rec.episodeNo == targetEp.number)) rec.positionSec else 0
                 DesktopStateStore.recordWatch(
                     item = item,
                     seasonKey = seasonKey,
@@ -417,7 +446,8 @@ fun NontoninDesktopApp(
                     episode = targetEp,
                     episodes = episodes,
                     seasonKey = seasonKey,
-                    startSec = startSec
+                    startSec = startSec,
+                    nobar = nobar
                 )
                 delay(80L)
                 launchCurtainVisible = false
@@ -430,7 +460,105 @@ fun NontoninDesktopApp(
         }
     }
 
+    DisposableEffect(nobarGroup?.code, nobarGroup?.clientId) {
+        val grp = nobarGroup
+        if (grp == null) {
+            lobbySessionRef = null
+            lobbyConnected = false
+            lobbyMembers = emptyList()
+            lobbyChat = emptyList()
+            lobbyMediaTitle = ""
+            onDispose {}
+        } else {
+            lobbyIsHost = grp.isHost
+            val s = com.nontonin.app.NobarSession(grp.code, grp.name, grp.clientId, object : com.nontonin.app.NobarListener {
+                override fun onConnected(welcome: com.nontonin.app.NobarWelcome) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        lobbyConnected = true
+                        lobbyIsHost = welcome.isHost
+                        lobbyMode = welcome.controlMode
+                        lobbyMembers = welcome.members
+                        lobbyChat = welcome.chat
+                        val hasMedia = welcome.media.link.isNotBlank() || welcome.media.serverUrls.isNotEmpty()
+                        lobbyMediaTitle = if (hasMedia) welcome.media.title else ""
+                        if (!welcome.isHost && hasMedia && activePlayback == null) {
+                            val startSec = (welcome.playback.estimatedPositionMs(lobbySessionRef?.serverTimeOffsetMs ?: 0L) / 1000L).toInt()
+                            val pItem = DesktopMediaItem(
+                                id = welcome.media.link.ifBlank { welcome.media.title },
+                                title = welcome.media.title,
+                                overview = "",
+                                posterUrl = welcome.media.poster,
+                                backdropUrl = welcome.media.poster,
+                                year = "",
+                                rating = "",
+                                isSeries = welcome.media.isSeries,
+                                isAnime = welcome.media.isAnime
+                            )
+                            showNobarLobby = false
+                            playMedia(pItem, nobar = grp, overrideStartSec = startSec, overrideSeasonKey = welcome.media.season.ifBlank { null }, overrideEpisodeNo = welcome.media.episode.toIntOrNull())
+                        }
+                    }
+                }
+                override fun onMembers(hostId: String, members: List<com.nontonin.app.NobarMember>) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        lobbyIsHost = hostId == grp.clientId
+                        lobbyMembers = members
+                    }
+                }
+                override fun onSync(action: String, byId: String, byName: String, playback: com.nontonin.app.NobarPlayback, media: com.nontonin.app.NobarMedia?, serverTime: Long) {
+                    if (action == "change_media" && media != null && (media.link.isNotBlank() || media.serverUrls.isNotEmpty())) {
+                        javax.swing.SwingUtilities.invokeLater {
+                            lobbyMediaTitle = media.title
+                            if (byId != grp.clientId && activePlayback == null) {
+                                val startSec = (playback.estimatedPositionMs(lobbySessionRef?.serverTimeOffsetMs ?: 0L) / 1000L).toInt()
+                                val pItem = DesktopMediaItem(
+                                    id = media.link.ifBlank { media.title },
+                                    title = media.title,
+                                    overview = "",
+                                    posterUrl = media.poster,
+                                    backdropUrl = media.poster,
+                                    year = "",
+                                    rating = "",
+                                    isSeries = media.isSeries,
+                                    isAnime = media.isAnime
+                                )
+                                showNobarLobby = false
+                                showToast("$byName memilih ${media.title}")
+                                playMedia(pItem, nobar = grp, overrideStartSec = startSec, overrideSeasonKey = media.season.ifBlank { null }, overrideEpisodeNo = media.episode.toIntOrNull())
+                            }
+                        }
+                    }
+                }
+                override fun onChat(message: com.nontonin.app.NobarChatMessage) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        lobbyChat = (lobbyChat + message).takeLast(60)
+                    }
+                }
+                override fun onModeChanged(controlMode: String, by: String) {
+                    javax.swing.SwingUtilities.invokeLater { lobbyMode = controlMode }
+                }
+                override fun onDisconnected(reason: String, willReconnect: Boolean) {
+                    javax.swing.SwingUtilities.invokeLater { lobbyConnected = false }
+                }
+            })
+            lobbySessionRef = s
+            s.connect()
+            onDispose {
+                s.close()
+                lobbySessionRef = null
+            }
+        }
+    }
+
+    var availableUpdate by remember { mutableStateOf<DesktopUpdater.ReleaseInfo?>(null) }
+
     LaunchedEffect(Unit) {
+        scope.launch {
+            val info = DesktopUpdater.checkForUpdate()
+            if (info != null && info.isNewer && (info.isMandatory || !DesktopUpdater.isDismissed(info.tagName))) {
+                availableUpdate = info
+            }
+        }
         if (initialHomeData == null) {
             // 1. Check Cloudflare verification FIRST before fetching categories/trending!
             startupChecking = true
@@ -989,7 +1117,11 @@ fun NontoninDesktopApp(
             },
             isFullscreen = isFullscreen,
             onToggleFullscreen = onToggleFullscreen,
-            onOpenSettings = { showSettings = true }
+            onOpenSettings = { showSettings = true },
+            onOpenNobar = {
+                if (nobarGroup != null) showNobarLobby = true else showNobarHub = true
+            },
+            nobarActiveCount = if (nobarGroup != null) lobbyMembers.size.coerceAtLeast(1) else 0
         )
 
         // Centered Detail Modal
@@ -1001,7 +1133,13 @@ fun NontoninDesktopApp(
                 autoTrailerOn = autoTrailerOn,
                 initialMuted = heroTrailerMuted,
                 onClose = { selectedItem = null },
-                onPlay = { srv, ep -> playMedia(selectedDetail?.item ?: current, srv, ep, selectedDetail?.scraped) },
+                onPlay = { srv, ep ->
+                    if (nobarGroup != null && !lobbyIsHost && lobbyMode == com.nontonin.app.NobarClient.MODE_HOST) {
+                        showToast("Mode Host saja — hanya host yang dapat memilih film")
+                    } else {
+                        playMedia(selectedDetail?.item ?: current, srv, ep, selectedDetail?.scraped)
+                    }
+                },
                 onRetrySource = { q -> retrySourceLookup(selectedDetail?.item ?: current, q) },
                 onOpenVerify = { url -> triggerVerify(url, force = true) },
                 onOpenRecommendation = { rel -> openDetail(rel) },
@@ -1031,7 +1169,39 @@ fun NontoninDesktopApp(
                     } catch (_: Throwable) {
                         showToast("Gagal menyalin link")
                     }
-                }
+                },
+                onStartNobar = { srv, ep, sc ->
+                    val grp = nobarGroup
+                    if (grp == null) {
+                        showNobarHub = true
+                        return@DesktopDetailModal
+                    }
+                    if (!(lobbyIsHost || lobbyMode == com.nontonin.app.NobarClient.MODE_ALL)) {
+                        showToast("Hanya host yang dapat memilih film")
+                        return@DesktopDetailModal
+                    }
+                    val targetItem = selectedDetail?.item ?: current
+                    val sNames = sc?.players?.map { it.label }.orEmpty()
+                    val sUrls = sc?.players?.map { it.embedUrl }.orEmpty()
+                    val media = com.nontonin.app.NobarMedia(
+                        title = targetItem.title,
+                        subtitle = if (ep != null) "Ep ${ep.number}" else targetItem.year,
+                        link = targetItem.id,
+                        poster = targetItem.posterUrl,
+                        isSeries = sc?.isSeries == true || ep != null,
+                        season = ep?.season.orEmpty(),
+                        episode = ep?.number?.takeIf { it > 0 }?.toString().orEmpty(),
+                        episodeTitle = ep?.title.orEmpty(),
+                        serverIndex = 0,
+                        serverNames = sNames,
+                        serverUrls = sUrls
+                    )
+                    lobbyMediaTitle = media.title
+                    lobbySessionRef?.sendSync("change_media", true, 0L, media)
+                    selectedItem = null
+                    playMedia(targetItem, srv, ep, sc, nobar = grp)
+                },
+                inNobarGroup = nobarGroup != null && (lobbyIsHost || lobbyMode == com.nontonin.app.NobarClient.MODE_ALL)
             )
         }
 
@@ -1098,6 +1268,10 @@ fun NontoninDesktopApp(
                 onBack = { posSec ->
                     DesktopStateStore.updateProgress(pb.item.id, posSec, 0)
                     historyVersion++
+                    if (pb.nobar != null && lobbyIsHost) {
+                        lobbyMediaTitle = ""
+                        lobbySessionRef?.sendSync("stop_media", false, 0L)
+                    }
                     activePlayback = null
                     DesktopDiscordRpc.clear()
                 },
@@ -1110,13 +1284,183 @@ fun NontoninDesktopApp(
                 },
                 onNextEpisode = {
                     if (nextEp != null) {
-                        playMedia(pb.item, null, nextEp, selectedDetail?.scraped)
+                        playMedia(pb.item, null, nextEp, selectedDetail?.scraped, nobar = pb.nobar, overrideStartSec = 0)
                     }
                 },
                 onOpenExternal = { posSec ->
                     DesktopStateStore.updateProgress(pb.item.id, posSec, 0)
                     val res = NontoninDesktopApi.openStreamPlayer(pb.stream, titleText, startSec = posSec)
                     res.onSuccess { showToast(it) }.onFailure { showToast(it.message ?: "Gagal membuka player") }
+                },
+                nobar = pb.nobar,
+                nextEpisodeNobarMedia = nextEp?.let { ne ->
+                    com.nontonin.app.NobarMedia(
+                        title = pb.item.title,
+                        subtitle = "Ep ${ne.number}",
+                        link = pb.item.id,
+                        poster = pb.item.posterUrl,
+                        isSeries = true,
+                        season = ne.season.ifBlank { pb.seasonKey },
+                        episode = ne.number.takeIf { it > 0 }?.toString().orEmpty(),
+                        episodeTitle = ne.title,
+                        isAnime = pb.item.isAnime
+                    )
+                },
+                onNobarChangeMedia = { media, _, targetSec ->
+                    val curLaunch = pb.nobar ?: return@DesktopInAppPlayerOverlay
+                    val pseudoItem = DesktopMediaItem(
+                        id = media.link.ifBlank { media.title },
+                        title = media.title,
+                        overview = "",
+                        posterUrl = media.poster,
+                        backdropUrl = media.poster,
+                        year = "",
+                        rating = "",
+                        isSeries = media.isSeries,
+                        isAnime = media.isAnime
+                    )
+                    if (media.link == pb.item.id && media.isSeries && pb.episodes.isNotEmpty()) {
+                        val wantNo = media.episode.toIntOrNull() ?: 0
+                        val matchEp = pb.episodes.firstOrNull {
+                            (wantNo > 0 && it.number == wantNo) ||
+                                (media.episodeTitle.isNotBlank() && it.title == media.episodeTitle)
+                        }
+                        if (matchEp != null) {
+                            playMedia(
+                                pb.item,
+                                null,
+                                matchEp,
+                                selectedDetail?.scraped,
+                                nobar = curLaunch,
+                                overrideStartSec = targetSec
+                            )
+                            return@DesktopInAppPlayerOverlay
+                        }
+                    }
+                    playMedia(
+                        pseudoItem,
+                        nobar = curLaunch,
+                        overrideStartSec = targetSec,
+                        overrideSeasonKey = media.season.ifBlank { null },
+                        overrideEpisodeNo = media.episode.toIntOrNull()
+                    )
+                },
+                onNobarStopMedia = { byName ->
+                    lobbyMediaTitle = ""
+                    activePlayback = null
+                    DesktopDiscordRpc.clear()
+                    showToast("$byName mengakhiri pemutaran")
+                },
+                onLeaveNobar = {
+                    activePlayback = pb.copy(nobar = null)
+                    showToast("Keluar dari Nobar")
+                },
+                onToast = { showToast(it) }
+            )
+        }
+
+        // Nobar Hub / Lobby / Bar (Lobby-first: create group first, then pick movie)
+        val activeGrp = nobarGroup
+        if (activeGrp != null && activePlayback == null) {
+            DesktopNobarLobbyBar(
+                code = activeGrp.code,
+                connected = lobbyConnected,
+                memberCount = lobbyMembers.size.coerceAtLeast(if (lobbyConnected) 1 else 0),
+                mediaTitle = lobbyMediaTitle,
+                isHost = lobbyIsHost,
+                onOpenLobby = { showNobarLobby = true },
+                onCopyLink = {
+                    DesktopNobarPrefs.copyJoinLink(activeGrp.code)
+                    showToast("Link undangan disalin")
+                },
+                onLeave = {
+                    nobarGroup = null
+                    showNobarLobby = false
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(0.72f)
+                    .padding(bottom = 20.dp)
+            )
+        }
+        if (showNobarHub) {
+            DesktopNobarHubModal(
+                initialTab = 0,
+                onClose = { showNobarHub = false },
+                onGroupReady = { launch, info ->
+                    showNobarHub = false
+                    nobarGroup = launch
+                    val hasMedia = info != null && (info.media.link.isNotBlank() || info.media.serverUrls.isNotEmpty())
+                    if (hasMedia && info != null) {
+                        val m = info.media
+                        val startSec = (info.playback.estimatedPositionMs(info.serverTime - System.currentTimeMillis()) / 1000L).toInt()
+                        val pseudoItem = DesktopMediaItem(
+                            id = m.link.ifBlank { m.title },
+                            title = m.title,
+                            overview = "",
+                            posterUrl = m.poster,
+                            backdropUrl = m.poster,
+                            year = "",
+                            rating = "",
+                            isSeries = m.isSeries,
+                            isAnime = m.isAnime
+                        )
+                        playMedia(
+                            pseudoItem,
+                            nobar = launch,
+                            overrideStartSec = startSec,
+                            overrideSeasonKey = m.season.ifBlank { null },
+                            overrideEpisodeNo = m.episode.toIntOrNull()
+                        )
+                    } else {
+                        showNobarLobby = true
+                    }
+                }
+            )
+        }
+        if (showNobarLobby && activeGrp != null) {
+            DesktopNobarLobbyModal(
+                code = activeGrp.code,
+                connected = lobbyConnected,
+                isHost = lobbyIsHost,
+                controlMode = lobbyMode,
+                myClientId = activeGrp.clientId,
+                currentMediaTitle = lobbyMediaTitle,
+                members = lobbyMembers,
+                chat = lobbyChat,
+                onClose = { showNobarLobby = false },
+                onCopyLink = {
+                    DesktopNobarPrefs.copyJoinLink(activeGrp.code)
+                    showToast("Link undangan disalin")
+                },
+                onCopyCode = {
+                    DesktopNobarPrefs.copyCode(activeGrp.code)
+                    showToast("Kode ${activeGrp.code} disalin")
+                },
+                onToggleMode = {
+                    val next = if (lobbyMode == com.nontonin.app.NobarClient.MODE_HOST) com.nontonin.app.NobarClient.MODE_ALL else com.nontonin.app.NobarClient.MODE_HOST
+                    lobbySessionRef?.sendSetMode(next)
+                },
+                onSendChat = { lobbySessionRef?.sendChat(it) },
+                onLeave = {
+                    nobarGroup = null
+                    showNobarLobby = false
+                }
+            )
+        }
+
+        availableUpdate?.let { upd ->
+            DesktopUpdateModal(
+                info = upd,
+                onDismiss = { availableUpdate = null },
+                onExit = { kotlin.system.exitProcess(0) },
+                onStartDownload = { onProg, onDone ->
+                    scope.launch {
+                        val ok = DesktopUpdater.downloadAndOpen(upd) { frac, lbl ->
+                            javax.swing.SwingUtilities.invokeLater { onProg(frac, lbl) }
+                        }
+                        onDone(ok)
+                    }
                 }
             )
         }
@@ -1180,7 +1524,9 @@ private fun DesktopTopNavbar(
     onRefresh: () -> Unit,
     isFullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenNobar: () -> Unit = {},
+    nobarActiveCount: Int = 0
 ) {
     val bgColor by animateColorAsState(
         targetValue = if (solid) Color(0xF008080A) else Color.Transparent,
@@ -1305,6 +1651,26 @@ private fun DesktopTopNavbar(
             }
 
             Spacer(Modifier.width(4.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color(0x99141418))
+                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(99.dp))
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable { onOpenNobar() }
+                    .padding(horizontal = 13.dp, vertical = 7.dp)
+            ) {
+                Icon(Icons.Rounded.Groups, contentDescription = "Nobar", tint = Color.White, modifier = Modifier.size(16.dp))
+                Text(
+                    text = if (nobarActiveCount > 0) "Nobar · $nobarActiveCount" else "Nobar",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(Modifier.width(6.dp))
             IconButton(onClick = onToggleFullscreen, modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)) {
                 Icon(
                     imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
@@ -2570,7 +2936,9 @@ private fun DesktopDetailModal(
     onOpenRecommendation: (DesktopMediaItem) -> Unit,
     onToggleWatchlist: () -> Unit,
     onWatchTrailer: (trailerUrl: String, title: String) -> Unit = { _, _ -> },
-    onShare: (DesktopMediaItem) -> Unit = {}
+    onShare: (DesktopMediaItem) -> Unit = {},
+    onStartNobar: (DesktopServer?, DesktopEpisode?, DesktopScrapedDetail?) -> Unit = { _, _, _ -> },
+    inNobarGroup: Boolean = false
 ) {
     val item = detail.item
     val scraped = detail.scraped
@@ -2806,6 +3174,19 @@ private fun DesktopDetailModal(
                                 .clickable { onShare(item) }
                         ) {
                             Icon(Icons.Rounded.Share, contentDescription = "Salin Link", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                        if (!loading && scraped != null) {
+                            Button(
+                                onClick = { onStartNobar(activeServer, activeEpisodes.firstOrNull(), scraped) },
+                                colors = ButtonDefaults.buttonColors(backgroundColor = DesktopColors.Elevated, contentColor = Color.White),
+                                border = BorderStroke(1.dp, DesktopColors.BorderStrong),
+                                shape = RoundedCornerShape(8.dp),
+                                elevation = ButtonDefaults.elevation(0.dp, 0.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                            ) {
+                                Text(if (inNobarGroup) "Putar di Grup" else "Nobar", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                         if (loading) {
                             CircularProgressIndicator(

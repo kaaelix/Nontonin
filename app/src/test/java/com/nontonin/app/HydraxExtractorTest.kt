@@ -78,11 +78,13 @@ class HydraxExtractorTest {
         val userId = "216492"
         val slug = "BR2j5YfDM"
         val md5Id = "31520435"
-        val encBytes = HydraxExtractor.aesCtrTransform(
+        val aesMethod = HydraxExtractor::class.java.declaredMethods.first { it.name.startsWith("aesCtrTransform") }.apply { isAccessible = true }
+        val encBytes = aesMethod.invoke(
+            HydraxExtractor,
             mediaJson.toByteArray(Charsets.UTF_8),
             "$userId:$slug:$md5Id",
             Cipher.ENCRYPT_MODE
-        )
+        ) as ByteArray
         val mediaLatin1 = String(encBytes, Charsets.ISO_8859_1)
 
         val payloadJson = JSONObject().apply {
@@ -187,11 +189,13 @@ class HydraxExtractorTest {
 
         val baseUrl = "https://cdn.example.org/0/1/2/testfile.153600.4"
         val keySeed = "testfile.153600.4"
-        val encryptedHeader = HydraxExtractor.aesCtrTransform(
+        val aesMethod2 = HydraxExtractor::class.java.declaredMethods.first { it.name.startsWith("aesCtrTransform") }.apply { isAccessible = true }
+        val encryptedHeader = aesMethod2.invoke(
+            HydraxExtractor,
             plain.copyOfRange(0, HydraxR2DataSource.HEADER_CRYPT_LIMIT),
             keySeed,
             Cipher.ENCRYPT_MODE
-        )
+        ) as ByteArray
         val part0Remote = encryptedHeader + plain.copyOfRange(HydraxR2DataSource.HEADER_CRYPT_LIMIT, partSize.toInt())
         val part1Remote = plain.copyOfRange(partSize.toInt(), totalSize)
 

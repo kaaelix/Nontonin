@@ -264,6 +264,66 @@ class PlayerActivity : Activity() {
     private var rememberResumeOn = true
     private var strictShieldOn = true
     private var blockAdHostsOn = true
+    private var nobarOverlay: NobarPlayerOverlay? = null
+    private var osdChatBtn: LinearLayout? = null
+    @Volatile private var isApplyingRemoteSync = false
+    @Volatile private var hostIsBuffering = false
+    @Volatile private var guestPausedForHostBuffer = false
+    @Volatile private var reportedSelfBuffering = false
+    @Volatile private var lastAutoNobarSeekAt = 0L
+    @Volatile private var nobarSpeedAdjusted = false
+    @Volatile private var pendingReadySeq = 0L
+    private var scheduledPlayAtRun: Runnable? = null
+    private val sendReadyFallbackRun = Runnable {
+        val seq = pendingReadySeq
+        if (seq > 0L && nobarOverlay != null) {
+            pendingReadySeq = 0L
+            nobarOverlay?.session?.sendReady(seq)
+        }
+    }
+    private val sendSelfBufferingRun = Runnable {
+        if (isFinishing || isDestroyed) return@Runnable
+        if (isBuffering && nobarOverlay != null && !reportedSelfBuffering) {
+            reportedSelfBuffering = true
+            nobarOverlay?.session?.sendBuffering(true)
+        }
+    }
+    private data class PendingNobarSync(val playing: Boolean, val positionMs: Long, val savedAtMs: Long)
+    @Volatile private var pendingNobarSync: PendingNobarSync? = null
+    private fun isNobarLockedForGuest(): Boolean = nobarOverlay != null && nobarOverlay?.canControl == false
+    private fun refreshNobarLockUi() {
+        val locked = isNobarLockedForGuest()
+        val dim = if (locked) 0.42f else 1f
+        if (::osdPlayPauseBtn.isInitialized) osdPlayPauseBtn.alpha = dim
+        if (::osdSeekBar.isInitialized) osdSeekBar.alpha = if (locked) 0.6f else 1f
+        if (::osdPrevBtn.isInitialized) osdPrevBtn.alpha = dim
+        if (::osdNextBtn.isInitialized) osdNextBtn.alpha = dim
+        osdChatBtn?.visibility = if (nobarOverlay != null) View.VISIBLE else View.GONE
+    }
+    private fun resetNobarSpeed() {
+        if (nobarSpeedAdjusted) {
+            nobarSpeedAdjusted = false
+            try { exoPlayer?.setPlaybackSpeed(speeds[speedIndex]) } catch (_: Throwable) {}
+        }
+    }
+    private val nobarHeartbeatRun = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            val overlay = nobarOverlay
+            // Quota-friendly adaptive heartbeat: 12s while playing, 0 messages while paused or buffering!
+            if (overlay != null && overlay.session.isHost && overlay.session.isConnected && hasControllableVideo && !isApplyingRemoteSync && !isBuffering) {
+                val ep = exoPlayer
+                val playing = if (nativeActive && ep != null) ep.playWhenReady else isVideoPlaying
+                if (playing) {
+                    val posMs = if (nativeActive && ep != null) ep.currentPosition.coerceAtLeast(0L) else currentPosMs.coerceAtLeast(0L)
+                    overlay.sendSync("state", true, posMs)
+                }
+            }
+            if (overlay != null) {
+                handler.postDelayed(this, 12_000L)
+            }
+        }
+    }
 
     private val hidePill = Runnable {
         pillView.animate().alpha(0f).setDuration(220).withEndAction {
@@ -437,7 +497,395 @@ class PlayerActivity : Activity() {
         applyImmersiveMode()
         saveWatchRecord(resumePositionMs, 0L)
         registerNetworkReconnectCallback()
+        initNobarIfRequested()
         loadActiveServer()
+    }
+
+    private fun initNobarIfRequested() {
+        val code = intent.getStringExtra(NobarDialog.EXTRA_NOBAR_CODE).orEmpty().trim()
+        if (code.length != 6) return
+        NobarLobbyManager.playerActive = true
+        val name = intent.getStringExtra(NobarDialog.EXTRA_NOBAR_NAME).orEmpty().ifBlank { "Tamu" }
+        val cid = intent.getStringExtra(NobarDialog.EXTRA_NOBAR_CLIENT_ID).orEmpty().ifBlank { NobarDialog.clientId(this) }
+        val isHost = intent.getBooleanExtra(NobarDialog.EXTRA_NOBAR_IS_HOST, false)
+        nobarOverlay = NobarPlayerOverlay(
+            activity = this,
+            root = root,
+            code = code,
+            myName = name,
+            myClientId = cid,
+            initialIsHost = isHost,
+            onApplyRemoteSync = { action, byName, playing, targetPosMs, media, seq, playAt ->
+                applyRemoteNobarSync(action, byName, playing, targetPosMs, media, seq, playAt)
+            },
+            onStatusPill = { msg -> showPill(msg) },
+            onLeaveRoom = {
+                handler.removeCallbacks(nobarHeartbeatRun)
+                handler.removeCallbacks(sendSelfBufferingRun)
+                handler.removeCallbacks(sendReadyFallbackRun)
+                scheduledPlayAtRun?.let { handler.removeCallbacks(it) }
+                scheduledPlayAtRun = null
+                pendingReadySeq = 0L
+                hostIsBuffering = false
+                guestPausedForHostBuffer = false
+                reportedSelfBuffering = false
+                resetNobarSpeed()
+                nobarOverlay = null
+                refreshNobarLockUi()
+                showPill("Keluar dari Nobar")
+            },
+            onControlChanged = {
+                refreshNobarLockUi()
+            },
+            onHostBufferingChanged = { buf, hName ->
+                hostIsBuffering = buf
+                val ep = exoPlayer
+                if (buf) {
+                    if (nativeActive && ep != null && ep.playWhenReady) {
+                        isApplyingRemoteSync = true
+                        guestPausedForHostBuffer = true
+                        ep.pause()
+                        isVideoPlaying = false
+                        updateStateUi(false)
+                        handler.postDelayed({ isApplyingRemoteSync = false }, 200L)
+                    }
+                    showPill("$hName (host) buffering...")
+                } else {
+                    if (guestPausedForHostBuffer && nativeActive && ep != null) {
+                        guestPausedForHostBuffer = false
+                        isApplyingRemoteSync = true
+                        ep.play()
+                        isVideoPlaying = true
+                        updateStateUi(true)
+                        handler.postDelayed({ isApplyingRemoteSync = false }, 200L)
+                    }
+                    showPill("$hName lanjut memutar")
+                }
+            }
+        )
+        refreshNobarLockUi()
+        if (::pillView.isInitialized) pillView.elevation = dp(50).toFloat()
+        handler.removeCallbacks(nobarHeartbeatRun)
+        handler.postDelayed(nobarHeartbeatRun, 12_000L)
+    }
+
+    private fun buildCurrentNobarMedia(): NobarMedia = NobarMedia(
+        title = mediaTitle.ifBlank { movieTitle },
+        subtitle = if (isSeries && episodeNo > 0) "Ep $episodeNo" else "",
+        link = mediaLink,
+        poster = mediaThumb,
+        isSeries = isSeries,
+        season = seasonKey,
+        episode = episodeNo.takeIf { it > 0 }?.toString().orEmpty(),
+        episodeTitle = episodeTitle,
+        serverIndex = serverIndex,
+        serverNames = serverNames,
+        serverUrls = serverUrls,
+        isAnime = mediaLink.contains("otakudesu", true) || mediaLink.contains("anime", true)
+    )
+
+    private fun applyRemoteNobarSync(
+        action: String,
+        byName: String,
+        playing: Boolean,
+        targetPosMs: Long,
+        media: NobarMedia?,
+        seq: Long = 0L,
+        playAt: Long = 0L
+    ) {
+        if (isFinishing || isDestroyed) return
+        if (action == "stop_media") {
+            scheduledPlayAtRun?.let { handler.removeCallbacks(it) }
+            scheduledPlayAtRun = null
+            handler.removeCallbacks(sendReadyFallbackRun)
+            pendingReadySeq = 0L
+            NobarLobbyManager.playerActive = false
+            Toast.makeText(this, "$byName mengakhiri pemutaran", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        if (action == "host_seed_media") {
+            if (mediaLink.isNotBlank()) {
+                val ep = exoPlayer
+                val pos = if (nativeActive && ep != null) ep.currentPosition.coerceAtLeast(0L) else currentPosMs.coerceAtLeast(0L)
+                val playing = if (nativeActive && ep != null) ep.playWhenReady else isVideoPlaying
+                nobarOverlay?.sendSync("change_media", playing, pos, buildCurrentNobarMedia())
+            }
+            return
+        }
+        if (action == "prepare") {
+            scheduledPlayAtRun?.let { handler.removeCallbacks(it) }
+            scheduledPlayAtRun = null
+            handler.removeCallbacks(sendReadyFallbackRun)
+            val ep = exoPlayer
+            isApplyingRemoteSync = true
+            try {
+                if (nativeActive && ep != null) {
+                    ep.pause()
+                    if (kotlin.math.abs(ep.currentPosition - targetPosMs) > 350L) {
+                        ep.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+                        ep.seekTo(targetPosMs)
+                        currentPosMs = targetPosMs
+                    }
+                    isVideoPlaying = false
+                    updateStateUi(false)
+                    if (ep.playbackState == Player.STATE_READY) {
+                        pendingReadySeq = 0L
+                        nobarOverlay?.session?.sendReady(seq)
+                    } else {
+                        pendingReadySeq = seq
+                        handler.postDelayed(sendReadyFallbackRun, 2500L)
+                    }
+                } else {
+                    pendingNobarSync = PendingNobarSync(false, targetPosMs, System.currentTimeMillis())
+                    resumePositionMs = targetPosMs
+                    pendingResumeSeek = targetPosMs > 1000L
+                    pendingReadySeq = seq
+                    handler.postDelayed(sendReadyFallbackRun, 2500L)
+                }
+                showPill("Menyelaraskan detik dengan $byName...")
+            } finally {
+                handler.postDelayed({ isApplyingRemoteSync = false }, 200L)
+            }
+            return
+        }
+        if (action == "play_at") {
+            scheduledPlayAtRun?.let { handler.removeCallbacks(it) }
+            handler.removeCallbacks(sendReadyFallbackRun)
+            pendingReadySeq = 0L
+            val offset = nobarOverlay?.session?.serverTimeOffsetMs ?: 0L
+            val serverNow = System.currentTimeMillis() + offset
+            val delayMs = if (playAt > 0L) (playAt - serverNow).coerceIn(0L, 4000L) else 0L
+            val ep = exoPlayer
+            isApplyingRemoteSync = true
+            if (nativeActive && ep != null) {
+                if (kotlin.math.abs(ep.currentPosition - targetPosMs) > 350L) {
+                    ep.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+                    ep.seekTo(targetPosMs)
+                    currentPosMs = targetPosMs
+                }
+                resetNobarSpeed()
+                ep.pause()
+            } else {
+                pendingNobarSync = PendingNobarSync(true, targetPosMs, System.currentTimeMillis() + delayMs)
+            }
+            val startRun = Runnable {
+                scheduledPlayAtRun = null
+                if (isFinishing || isDestroyed) return@Runnable
+                val curEp = exoPlayer
+                isApplyingRemoteSync = true
+                if (nativeActive && curEp != null) {
+                    curEp.play()
+                    isVideoPlaying = true
+                    updateStateUi(true)
+                } else if (hasControllableVideo && webView != null) {
+                    webView?.evaluateJavascript(
+                        AdBlockFilter.seekToExactJs(targetPosMs / 1000.0, preservePlay = true),
+                        null
+                    )
+                }
+                handler.postDelayed({ isApplyingRemoteSync = false }, 200L)
+                showPill("Mulai serentak")
+            }
+            scheduledPlayAtRun = startRun
+            handler.postDelayed(startRun, delayMs)
+            handler.postDelayed({ isApplyingRemoteSync = false }, 150L)
+            return
+        }
+        if (action == "pause") {
+            scheduledPlayAtRun?.let { handler.removeCallbacks(it) }
+            scheduledPlayAtRun = null
+            handler.removeCallbacks(sendReadyFallbackRun)
+            pendingReadySeq = 0L
+        }
+        if (action == "change_media" && media != null && media.link.isNotBlank()) {
+            val incomingEp = media.episode.toIntOrNull() ?: 0
+            val diffLink = media.link != mediaLink
+            val diffEp = media.isSeries && (
+                (incomingEp > 0 && incomingEp != episodeNo) ||
+                    (media.episodeTitle.isNotBlank() && media.episodeTitle != episodeTitle)
+                )
+            if (diffLink || diffEp) {
+                showPill("$byName mengganti ke ${media.title.ifBlank { media.episodeTitle }}")
+                pendingNobarSync = PendingNobarSync(playing, targetPosMs, System.currentTimeMillis())
+                resumePositionMs = targetPosMs
+                pendingResumeSeek = targetPosMs > 1000L
+                if (!diffLink && isSeries && episodeUrls.isNotEmpty()) {
+                    val idx = episodeUrls.indices.firstOrNull { i ->
+                        (incomingEp > 0 && episodeNumbers.getOrNull(i) == incomingEp) ||
+                            (media.episodeTitle.isNotBlank() && episodeTitles.getOrNull(i) == media.episodeTitle)
+                    }
+                    if (idx != null) {
+                        switchEpisode(idx, fromRemote = true)
+                        return
+                    }
+                }
+                if (media.serverUrls.isNotEmpty()) {
+                    loadGeneration++
+                    triedServerIndices.clear()
+                    notFoundServerIndices.clear()
+                    releaseNativePlayer()
+                    hasControllableVideo = false
+                    isVideoPlaying = false
+                    mediaLink = media.link
+                    mediaTitle = media.title
+                    mediaThumb = media.poster.ifBlank { mediaThumb }
+                    isSeries = media.isSeries
+                    seasonKey = media.season
+                    episodeNo = incomingEp
+                    episodeTitle = media.episodeTitle
+                    movieTitle = media.episodeTitle.ifBlank { media.title }
+                    serverNames = media.serverNames.ifEmpty { media.serverUrls.indices.map { "Server ${it + 1}" } }
+                    serverUrls = media.serverUrls
+                    serverReferers = media.serverUrls.map { "" }
+                    serverIndex = media.serverIndex.coerceIn(0, serverUrls.lastIndex)
+                    DohNetwork.prefetchUrls(serverUrls)
+                    loadActiveServer()
+                    return
+                }
+                Lk21Client.executor.execute {
+                    val detail = try { Lk21Client.fetchDetail(media.link) } catch (_: Throwable) { null } ?: return@execute
+                    val players = mutableListOf<PlayerServer>()
+                    var epTitle = media.episodeTitle
+                    var epNo = incomingEp
+                    var epUrl = ""
+                    if (detail.isSeries && detail.seasons.isNotEmpty()) {
+                        val eps = detail.seasons.entries.firstOrNull { (k, _) ->
+                            media.season.isBlank() || k.contains(media.season, true)
+                        }?.value ?: detail.seasons.values.first()
+                        val ep = eps.firstOrNull {
+                            (incomingEp > 0 && it.episodeNo == incomingEp) ||
+                                (media.episodeTitle.isNotBlank() && it.title == media.episodeTitle)
+                        } ?: eps.firstOrNull()
+                        if (ep != null) {
+                            epTitle = ep.title
+                            epNo = ep.episodeNo
+                            epUrl = ep.url
+                            players.addAll(Lk21Client.fetchEpisodePlayers(ep.url))
+                        }
+                    }
+                    if (players.isEmpty()) players.addAll(detail.players)
+                    handler.post {
+                        if (isFinishing || isDestroyed || players.isEmpty()) return@post
+                        loadGeneration++
+                        triedServerIndices.clear()
+                        notFoundServerIndices.clear()
+                        releaseNativePlayer()
+                        hasControllableVideo = false
+                        isVideoPlaying = false
+                        mediaLink = media.link
+                        mediaTitle = detail.title.ifBlank { media.title }
+                        mediaThumb = detail.poster ?: media.poster
+                        isSeries = detail.isSeries
+                        seasonKey = media.season
+                        episodeNo = epNo
+                        episodeTitle = epTitle
+                        episodeUrl = epUrl
+                        movieTitle = epTitle.ifBlank { mediaTitle }
+                        serverNames = players.map { it.name }
+                        serverUrls = players.map { it.embedUrl }
+                        serverReferers = players.map { it.referer }
+                        serverIndex = media.serverIndex.coerceIn(0, serverUrls.lastIndex)
+                        DohNetwork.prefetchUrls(serverUrls)
+                        loadActiveServer()
+                    }
+                }
+                return
+            }
+        }
+        isApplyingRemoteSync = true
+        try {
+            val ep = exoPlayer
+            var corrected = false
+            if (nativeActive && ep != null) {
+                val cur = ep.currentPosition.coerceAtLeast(0L)
+                val signedDriftMs = targetPosMs - cur // + = behind host, - = ahead of host
+                val absDriftMs = kotlin.math.abs(signedDriftMs)
+                val nowMs = System.currentTimeMillis()
+                val baseSpeed = speeds[speedIndex]
+
+                if (action == "seek") {
+                    ep.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+                    ep.seekTo(targetPosMs)
+                    currentPosMs = targetPosMs
+                    lastAutoNobarSeekAt = nowMs
+                    resetNobarSpeed()
+                    corrected = true
+                } else if (action == "state" && playing && !hostIsBuffering && !isBuffering) {
+                    when {
+                        absDriftMs <= 350L -> {
+                            resetNobarSpeed()
+                        }
+                        absDriftMs <= 2800L -> {
+                            // Smooth speed catch-up: zero seek, zero rebuffer stutter!
+                            val factor = when {
+                                signedDriftMs > 1400L -> 1.10f
+                                signedDriftMs > 0L -> 1.06f
+                                signedDriftMs < -1400L -> 0.90f
+                                else -> 0.94f
+                            }
+                            ep.setPlaybackSpeed((baseSpeed * factor).coerceIn(0.5f, 2.2f))
+                            nobarSpeedAdjusted = true
+                        }
+                        nowMs - lastAutoNobarSeekAt >= 4000L -> {
+                            // Hard resync with 4s cooldown to prevent seek->rebuffer->seek loop
+                            ep.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+                            ep.seekTo(targetPosMs)
+                            currentPosMs = targetPosMs
+                            lastAutoNobarSeekAt = nowMs
+                            resetNobarSpeed()
+                            corrected = true
+                        }
+                    }
+                } else if (absDriftMs > NobarClient.DRIFT_TOLERANCE_MS && (action == "play" || action == "pause" || nowMs - lastAutoNobarSeekAt >= 4000L)) {
+                    ep.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+                    ep.seekTo(targetPosMs)
+                    currentPosMs = targetPosMs
+                    lastAutoNobarSeekAt = nowMs
+                    resetNobarSpeed()
+                    corrected = true
+                }
+
+                if (playing) guestPausedForHostBuffer = false
+                if (ep.playWhenReady != playing && !hostIsBuffering) {
+                    ep.playWhenReady = playing
+                    corrected = true
+                }
+                if (!hostIsBuffering) {
+                    isVideoPlaying = playing
+                    updateStateUi(playing)
+                }
+            } else {
+                // Player isn't ready yet: save pending sync so STATE_READY applies exact state
+                pendingNobarSync = PendingNobarSync(playing, targetPosMs, System.currentTimeMillis())
+                resumePositionMs = targetPosMs
+                pendingResumeSeek = targetPosMs > 1000L
+                if (hasControllableVideo && webView != null) {
+                    val drift = kotlin.math.abs(currentPosMs - targetPosMs)
+                    if (action != "state" || drift > NobarClient.DRIFT_TOLERANCE_MS || isVideoPlaying != playing) {
+                        corrected = true
+                        webView?.evaluateJavascript(
+                            AdBlockFilter.seekToExactJs(targetPosMs / 1000.0, preservePlay = playing),
+                            null
+                        )
+                    }
+                }
+            }
+            if (action == "state") {
+                if (corrected) showPill("Sinkron ulang ke host (${fmtTime(targetPosMs)})")
+            } else {
+                val verb = when (action) {
+                    "play" -> "Memutar"
+                    "pause" -> "Menjeda"
+                    "seek" -> "Geser ke ${fmtTime(targetPosMs)}"
+                    "change_media" -> "Ganti tontonan"
+                    else -> "Sinkron"
+                }
+                showPill("$byName: $verb")
+            }
+        } finally {
+            handler.postDelayed({ isApplyingRemoteSync = false }, 200L)
+        }
     }
 
     private fun registerNetworkReconnectCallback() {
@@ -472,6 +920,8 @@ class PlayerActivity : Activity() {
 
                 override fun onAvailable(network: Network) {
                     handler.post {
+                        nobarOverlay?.session?.reconnectNow()
+                        NobarLobbyManager.reconnectIfNeeded()
                         if (isFinishing || isDestroyed || !networkLostWhilePlaying) return@post
                         handler.removeCallbacks(reconnectRun)
                         handler.postDelayed(reconnectRun, 700L)
@@ -553,6 +1003,10 @@ class PlayerActivity : Activity() {
     }
 
     private fun performSeekDelta(deltaSec: Int, showSide: Boolean, isRight: Boolean, accumSec: Int) {
+        if (!isApplyingRemoteSync && isNobarLockedForGuest()) {
+            showPill("Mode Host saja — hanya host yang bisa kontrol")
+            return
+        }
         val ep = exoPlayer
         if (nativeActive && ep != null) {
             val dur = ep.duration.coerceAtLeast(0L)
@@ -568,6 +1022,7 @@ class PlayerActivity : Activity() {
             }
             if (showSide) hudOverlay.showSideSeek(isRight, accumSec)
             else hudOverlay.showCenterAction(if (deltaSec >= 0) "+${deltaSec}s" else "${deltaSec}s")
+            if (!isApplyingRemoteSync) nobarOverlay?.sendSync("seek", ep.playWhenReady, target)
             return
         }
         if (currentDurMs > 0L) {
@@ -584,21 +1039,31 @@ class PlayerActivity : Activity() {
         } else {
             hudOverlay.showCenterAction(if (deltaSec >= 0) "+${deltaSec}s" else "${deltaSec}s")
         }
+        if (!isApplyingRemoteSync) {
+            nobarOverlay?.sendSync("seek", isVideoPlaying, currentPosMs.coerceAtLeast(0L))
+        }
     }
 
     private fun togglePlayPause() {
+        if (!isApplyingRemoteSync && isNobarLockedForGuest()) {
+            showPill("Mode Host saja — hanya host yang bisa kontrol")
+            return
+        }
         val ep = exoPlayer
         if (nativeActive && ep != null) {
-            if (ep.isPlaying) {
+            val pos = ep.currentPosition.coerceAtLeast(0L)
+            if (ep.playWhenReady) {
                 ep.pause()
                 isVideoPlaying = false
                 updateStateUi(playing = false)
                 if (hasControllableVideo && !webTouchPassthrough) showOsd()
+                if (!isApplyingRemoteSync) nobarOverlay?.sendSync("pause", false, pos)
             } else {
                 ep.play()
                 isVideoPlaying = true
                 updateStateUi(playing = true)
                 if (osdOverlay.visibility == View.VISIBLE) showOsd()
+                if (!isApplyingRemoteSync) nobarOverlay?.sendSync("play", true, pos)
             }
             return
         }
@@ -609,11 +1074,13 @@ class PlayerActivity : Activity() {
                     isVideoPlaying = true
                     updateStateUi(playing = true)
                     if (osdOverlay.visibility == View.VISIBLE) showOsd()
+                    if (!isApplyingRemoteSync) nobarOverlay?.sendSync("play", true, currentPosMs.coerceAtLeast(0L))
                 }
                 "PAUSED" -> {
                     isVideoPlaying = false
                     updateStateUi(playing = false)
                     if (hasControllableVideo && !webTouchPassthrough) showOsd()
+                    if (!isApplyingRemoteSync) nobarOverlay?.sendSync("pause", false, currentPosMs.coerceAtLeast(0L))
                 }
             }
         }
@@ -1014,6 +1481,10 @@ class PlayerActivity : Activity() {
                 if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
                 when (keyCode) {
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (isNobarLockedForGuest()) {
+                            showPill("🔒 Mode Host saja — garis waktu dikunci")
+                            return@setOnKeyListener true
+                        }
                         performSeekDelta(-seekStepSec, showSide = true, isRight = false, accumSec = seekStepSec)
                         val dur = if (currentDurMs > 0L) currentDurMs else max.toLong()
                         val next = (currentPosMs - seekStepSec * 1000L).coerceAtLeast(0L)
@@ -1026,6 +1497,10 @@ class PlayerActivity : Activity() {
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (isNobarLockedForGuest()) {
+                            showPill("🔒 Mode Host saja — garis waktu dikunci")
+                            return@setOnKeyListener true
+                        }
                         performSeekDelta(seekStepSec, showSide = true, isRight = true, accumSec = seekStepSec)
                         val dur = if (currentDurMs > 0L) currentDurMs else max.toLong()
                         val next = if (dur > 0L) (currentPosMs + seekStepSec * 1000L).coerceAtMost(dur) else currentPosMs + seekStepSec * 1000L
@@ -1038,6 +1513,10 @@ class PlayerActivity : Activity() {
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        if (isNobarLockedForGuest()) {
+                            showPill("🔒 Mode Host saja — hanya host yang bisa kontrol")
+                            return@setOnKeyListener true
+                        }
                         togglePlayPause()
                         showOsd()
                         true
@@ -1045,18 +1524,33 @@ class PlayerActivity : Activity() {
                     else -> false
                 }
             }
+            setOnTouchListener { _, ev ->
+                if (isNobarLockedForGuest()) {
+                    if (ev.action == MotionEvent.ACTION_UP) showPill("🔒 Garis waktu dikunci (Host saja)")
+                    true
+                } else false
+            }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) {
+                    if (fromUser && !isNobarLockedForGuest()) {
                         val dur = (sb?.max ?: 0).toLong()
                         osdTimeView.text = "${fmtTime(progress.toLong())} / ${fmtTime(dur)}"
                     }
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {
+                    if (isNobarLockedForGuest()) {
+                        showPill("🔒 Garis waktu dikunci (Host saja)")
+                        return
+                    }
                     userSeeking = true
                     handler.removeCallbacks(hideOsd)
                 }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
+                    if (isNobarLockedForGuest()) {
+                        sb?.progress = currentPosMs.toInt()
+                        showPill("🔒 Garis waktu dikunci (Host saja)")
+                        return
+                    }
                     userSeeking = false
                     val posMs = (sb?.progress ?: 0).toLong()
                     currentPosMs = posMs
@@ -1064,11 +1558,13 @@ class PlayerActivity : Activity() {
                     if (nativeActive && ep != null) {
                         ep.seekTo(posMs)
                         ep.playWhenReady = true
+                        if (!isApplyingRemoteSync) nobarOverlay?.sendSync("seek", true, posMs)
                     } else {
                         webView?.evaluateJavascript(
                             AdBlockFilter.seekToExactJs(posMs / 1000.0, preservePlay = true),
                             null
                         )
+                        if (!isApplyingRemoteSync) nobarOverlay?.sendSync("seek", true, posMs)
                     }
                     showOsd()
                 }
@@ -1140,11 +1636,22 @@ class PlayerActivity : Activity() {
         }
 
         osdPrevBtn = netflixAction(R.drawable.ic_skip_prev, "Prev Ep") {
-            if (episodeIndex > 0) switchEpisode(episodeIndex - 1)
+            if (isNobarLockedForGuest()) {
+                showPill("🔒 Hanya host yang bisa ganti episode")
+            } else if (episodeIndex > 0) switchEpisode(episodeIndex - 1)
         }
         osdNextBtn = netflixAction(R.drawable.ic_skip_next, "Next Ep") {
-            if (episodeIndex < episodeUrls.lastIndex) switchEpisode(episodeIndex + 1)
+            if (isNobarLockedForGuest()) {
+                showPill("🔒 Hanya host yang bisa ganti episode")
+            } else if (episodeIndex < episodeUrls.lastIndex) switchEpisode(episodeIndex + 1)
         }
+        val chatActionBtn = netflixAction(null, "Chat") {
+            hideOsdNow()
+            nobarOverlay?.openDrawer()
+        }.apply {
+            visibility = if (nobarOverlay != null) View.VISIBLE else View.GONE
+        }
+        osdChatBtn = chatActionBtn
         osdSpeedBtn = netflixAction(null, "${speeds[speedIndex]}x") {
             cycleSpeed()
             showOsd()
@@ -1178,6 +1685,7 @@ class PlayerActivity : Activity() {
 
         ctrlRow.addView(osdPrevBtn)
         ctrlRow.addView(osdNextBtn)
+        ctrlRow.addView(chatActionBtn)
         ctrlRow.addView(osdSpeedBtn)
         ctrlRow.addView(osdQualityBtn)
         ctrlRow.addView(osdServerBtn)
@@ -1679,11 +2187,12 @@ class PlayerActivity : Activity() {
             bufferingSpinner.bringToFront()
         }
         if (::hudOverlay.isInitialized) hudOverlay.bringToFront()
-        if (::pillView.isInitialized) pillView.bringToFront()
         if (::nextEpCard.isInitialized) nextEpCard.bringToFront()
         if (::topBackBtn.isInitialized) topBackBtn.bringToFront()
         if (::topRightRow.isInitialized) topRightRow.bringToFront()
         if (::quickBarScroll.isInitialized) quickBarScroll.bringToFront()
+        nobarOverlay?.bringToFront()
+        if (::pillView.isInitialized) pillView.bringToFront()
     }
 
     private fun hideStartupCurtainImmediate() {
@@ -1939,12 +2448,13 @@ class PlayerActivity : Activity() {
             if (::osdOverlay.isInitialized) osdOverlay.bringToFront()
             if (::bufferingSpinner.isInitialized) bufferingSpinner.bringToFront()
             if (::hudOverlay.isInitialized) hudOverlay.bringToFront()
-            if (::pillView.isInitialized) pillView.bringToFront()
             if (::startupCurtain.isInitialized) startupCurtain.bringToFront()
             if (::nextEpCard.isInitialized) nextEpCard.bringToFront()
             if (::topBackBtn.isInitialized) topBackBtn.bringToFront()
             if (::topRightRow.isInitialized) topRightRow.bringToFront()
             if (::quickBarScroll.isInitialized) quickBarScroll.bringToFront()
+            nobarOverlay?.bringToFront()
+            if (::pillView.isInitialized) pillView.bringToFront()
 
             val ua = headers["User-Agent"] ?: headers["user-agent"] ?: DESKTOP_UA
             val httpFactory = CronetNetwork.createDataSourceFactory(ua, headers)
@@ -1953,9 +2463,17 @@ class PlayerActivity : Activity() {
             } else {
                 httpFactory
             }
-            val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 45_000, 1_500, 3_000)
-                .build()
+            val loadControl = if (nobarOverlay != null) {
+                // Extra buffer headroom during Nobar to minimize rebuffers & desync
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(20_000, 60_000, 1_500, 2_500)
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build()
+            } else {
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(15_000, 45_000, 1_500, 3_000)
+                    .build()
+            }
             val trackSelector = DefaultTrackSelector(this).apply {
                 val b = buildUponParameters()
                     .setAllowVideoMixedMimeTypeAdaptiveness(false)
@@ -1995,6 +2513,24 @@ class PlayerActivity : Activity() {
                     val buffering = state == Player.STATE_BUFFERING
                     isBuffering = buffering
                     bufferingSpinner.visibility = if (buffering) View.VISIBLE else View.GONE
+                    if (nobarOverlay != null) {
+                        if (buffering && hasControllableVideo) {
+                            handler.removeCallbacks(sendSelfBufferingRun)
+                            handler.postDelayed(sendSelfBufferingRun, 500L)
+                        } else if (state == Player.STATE_READY) {
+                            handler.removeCallbacks(sendSelfBufferingRun)
+                            if (reportedSelfBuffering) {
+                                reportedSelfBuffering = false
+                                nobarOverlay?.session?.sendBuffering(false)
+                            }
+                            val readySeq = pendingReadySeq
+                            if (readySeq > 0L) {
+                                pendingReadySeq = 0L
+                                handler.removeCallbacks(sendReadyFallbackRun)
+                                nobarOverlay?.session?.sendReady(readySeq)
+                            }
+                        }
+                    }
                     if (state == Player.STATE_READY && !hasControllableVideo) {
                         nativeStartupWatchdogRun?.let { handler.removeCallbacks(it) }
                         nativeStartupWatchdogRun = null
@@ -2004,10 +2540,26 @@ class PlayerActivity : Activity() {
                         hidePrePlayChromeNow()
                         hideOsdNow()
                         if (savedResume > 0L) showPill("Melanjutkan dari ${fmtTime(savedResume)}")
+                        val pSync = pendingNobarSync
+                        if (pSync != null) {
+                            pendingNobarSync = null
+                            val elapsed = if (pSync.playing) (System.currentTimeMillis() - pSync.savedAtMs).coerceIn(0L, 60_000L) else 0L
+                            val target = (pSync.positionMs + elapsed).coerceAtLeast(0L)
+                            isApplyingRemoteSync = true
+                            if (kotlin.math.abs(player.currentPosition - target) > NobarClient.DRIFT_TOLERANCE_MS) {
+                                player.seekTo(target)
+                                currentPosMs = target
+                            }
+                            player.playWhenReady = pSync.playing
+                            isVideoPlaying = pSync.playing
+                            updateStateUi(pSync.playing)
+                            handler.postDelayed({ isApplyingRemoteSync = false }, 200L)
+                        }
                         hideStartupCurtainImmediate()
                     } else if (state == Player.STATE_ENDED &&
                         autoNextOn && isSeries && episodeUrls.isNotEmpty() &&
-                        episodeIndex < episodeUrls.lastIndex && !nextEpCancelled
+                        episodeIndex < episodeUrls.lastIndex && !nextEpCancelled &&
+                        !isNobarLockedForGuest()
                     ) {
                         startNextEpisodeCountdown()
                     }
@@ -2758,7 +3310,11 @@ class PlayerActivity : Activity() {
             .show()
     }
 
-    private fun switchEpisode(targetIdx: Int) {
+    private fun switchEpisode(targetIdx: Int, fromRemote: Boolean = false) {
+        if (!fromRemote && isNobarLockedForGuest()) {
+            showPill("🔒 Hanya host yang bisa ganti episode")
+            return
+        }
         if (targetIdx !in episodeUrls.indices) return
         val nextUrl = episodeUrls[targetIdx]
         val nextTitle = episodeTitles.getOrNull(targetIdx) ?: "Episode ${targetIdx + 1}"
@@ -2803,6 +3359,9 @@ class PlayerActivity : Activity() {
                 serverReferers = players.map { it.referer }
                 serverIndex = serverIndex.coerceIn(0, serverUrls.lastIndex)
                 DohNetwork.prefetchUrls(serverUrls)
+                if (!fromRemote && !isApplyingRemoteSync) {
+                    nobarOverlay?.sendSync("change_media", true, 0L, buildCurrentNobarMedia())
+                }
                 loadActiveServer()
             }
         }
@@ -3091,6 +3650,8 @@ class PlayerActivity : Activity() {
                 topRightRow.bringToFront()
                 quickBarScroll.bringToFront()
                 hudOverlay.bringToFront()
+                nobarOverlay?.bringToFront()
+                pillView.bringToFront()
                 cursor.hideNow()
                 applyImmersiveMode()
             }
@@ -3211,6 +3772,7 @@ class PlayerActivity : Activity() {
 
     private fun handleBackNavigation() {
         when {
+            nobarOverlay?.isDrawerOpen() == true -> nobarOverlay?.closeDrawer()
             quickBarScroll.visibility == View.VISIBLE -> toggleQuickBar(false)
             webTouchPassthrough -> setWebTouchMode(false)
             customView != null -> exitCustomFullscreen()
@@ -3278,6 +3840,11 @@ class PlayerActivity : Activity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (UiStyle.isTv(this)) {
+            return super.dispatchTouchEvent(ev)
+        }
+
+        // Always let Nobar pill & open Chat drawer receive touches directly
+        if (nobarOverlay?.isTouchingNobarUi(ev) == true) {
             return super.dispatchTouchEvent(ev)
         }
 
@@ -3636,6 +4203,8 @@ class PlayerActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        nobarOverlay?.session?.reconnectNow()
+        NobarLobbyManager.reconnectIfNeeded()
         rpcAllowed = true
         lastDiscordPlayingState = null
         lastDiscordPushAt = 0L
@@ -3661,11 +4230,22 @@ class PlayerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        val overlay = nobarOverlay
+        if (overlay != null && !isChangingConfigurations && overlay.session.isHost && !overlay.isExplicitLeaveGroup()) {
+            // Host left the MP4 player -> pull all group members back to Lobby too
+            NobarLobbyManager.stopMediaByHost()
+            if (!NobarLobbyManager.isActive) {
+                overlay.sendSync("stop_media", false, 0L)
+            }
+        }
+        NobarLobbyManager.playerActive = false
         rpcAllowed = false
         try {
             networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
         } catch (_: Throwable) {}
         networkCallback = null
+        nobarOverlay?.close()
+        nobarOverlay = null
         DiscordPresenceClient.clearPresence()
         handler.removeCallbacksAndMessages(null)
         hudOverlay.hideNow()

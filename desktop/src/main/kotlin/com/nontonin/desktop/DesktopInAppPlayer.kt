@@ -1,6 +1,17 @@
 package com.nontonin.desktop
 
+import androidx.compose.runtime.rememberCoroutineScope
+import com.nontonin.app.NobarChatMessage
+import com.nontonin.app.NobarClient
+import com.nontonin.app.NobarListener
+import com.nontonin.app.NobarMedia
+import com.nontonin.app.NobarMember
+import com.nontonin.app.NobarPlayback
+import com.nontonin.app.NobarSession
+import com.nontonin.app.NobarWelcome
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -140,7 +151,13 @@ fun DesktopInAppPlayerOverlay(
     onBack: (positionSec: Int) -> Unit,
     onSwitchServer: (Int) -> Unit,
     onNextEpisode: () -> Unit,
-    onOpenExternal: (positionSec: Int) -> Unit
+    onOpenExternal: (positionSec: Int) -> Unit,
+    nobar: DesktopNobarLaunch? = null,
+    nextEpisodeNobarMedia: NobarMedia? = null,
+    onNobarChangeMedia: (NobarMedia, Boolean, Int) -> Unit = { _, _, _ -> },
+    onNobarStopMedia: (byName: String) -> Unit = {},
+    onLeaveNobar: () -> Unit = {},
+    onToast: (String) -> Unit = {}
 ) {
     val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     var speedIdx by remember { mutableIntStateOf(1) }
@@ -166,6 +183,252 @@ fun DesktopInAppPlayerOverlay(
     var showQualityMenu by remember { mutableStateOf(false) }
     var autoNextCountdown by remember(stream.url) { mutableIntStateOf(0) }
 
+    // Nobar watch-party state
+    var nobarConnected by remember(nobar?.code) { mutableStateOf(false) }
+    var nobarIsHost by remember(nobar?.code) { mutableStateOf(nobar?.isHost == true) }
+    var nobarMode by remember(nobar?.code) { mutableStateOf(NobarClient.MODE_HOST) }
+    var nobarMembers by remember(nobar?.code) { mutableStateOf<List<NobarMember>>(emptyList()) }
+    var nobarChat by remember(nobar?.code) { mutableStateOf<List<NobarChatMessage>>(emptyList()) }
+    var nobarDrawerOpen by remember(nobar?.code) { mutableStateOf(false) }
+    var nobarUnread by remember(nobar?.code) { mutableIntStateOf(0) }
+    var nobarEmojis by remember(nobar?.code) { mutableStateOf<List<DesktopFloatingEmoji>>(emptyList()) }
+    var nobarSessionRef by remember(nobar?.code) { mutableStateOf<NobarSession?>(null) }
+    var hostIsBuffering by remember(nobar?.code) { mutableStateOf(false) }
+    var guestPausedForHostBuffer by remember(nobar?.code) { mutableStateOf(false) }
+    var lastAutoSeekMs by remember(nobar?.code) { mutableStateOf(0L) }
+    var playAtJob by remember(nobar?.code) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var emojiSeq by remember { mutableStateOf(0L) }
+    val applyingRemote = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val uiScope = rememberCoroutineScope()
+    val nobarLocked = nobar != null && nobarMode == NobarClient.MODE_HOST && !nobarIsHost
+
+    DisposableEffect(nobar?.code, nobar?.clientId) {
+        if (nobar == null) {
+            nobarSessionRef = null
+            onDispose {}
+        } else {
+            val session = NobarSession(nobar.code, nobar.name, nobar.clientId, object : NobarListener {
+                override fun onConnected(welcome: NobarWelcome) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        nobarConnected = true
+                        nobarIsHost = welcome.isHost
+                        nobarMode = welcome.controlMode
+                        nobarMembers = welcome.members
+                        nobarChat = welcome.chat
+                        if (!welcome.isHost) {
+                            applyingRemote.set(true)
+                            val targetSec = (welcome.playback.estimatedPositionMs(nobarSessionRef?.serverTimeOffsetMs ?: 0L) / 1000L).toInt()
+                            if (kotlin.math.abs(currentSec - targetSec) > 1) {
+                                currentSec = targetSec
+                                seekNonce++
+                            }
+                            paused = !welcome.playback.playing
+                            uiScope.launch { delay(200L); applyingRemote.set(false) }
+                        } else {
+                            onToast("Nobar ${nobar.code} siap")
+                        }
+                    }
+                }
+                override fun onMembers(hostId: String, members: List<NobarMember>) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        val prevIds = nobarMembers.map { it.id }.toSet()
+                        val newIds = members.map { it.id }.toSet()
+                        val joined = members.firstOrNull { it.id !in prevIds && it.id != nobar.clientId }
+                        val left = nobarMembers.firstOrNull { it.id !in newIds && it.id != nobar.clientId }
+                        nobarIsHost = hostId == nobar.clientId
+                        nobarMembers = members
+                        if (joined != null) onToast("${joined.name} bergabung")
+                        else if (left != null) onToast("${left.name} keluar")
+                    }
+                }
+                override fun onSync(action: String, byId: String, byName: String, playback: NobarPlayback, media: NobarMedia?, serverTime: Long) {
+                    if (byId == nobar.clientId && action != "prepare" && action != "play_at") return
+                    javax.swing.SwingUtilities.invokeLater {
+                        val targetSec = (playback.estimatedPositionMs(nobarSessionRef?.serverTimeOffsetMs ?: 0L) / 1000L).toInt()
+                        if (action == "stop_media") {
+                            playAtJob?.cancel()
+                            onNobarStopMedia(byName)
+                            return@invokeLater
+                        }
+                        if (action == "prepare") {
+                            playAtJob?.cancel()
+                            applyingRemote.set(true)
+                            paused = true
+                            if (kotlin.math.abs(currentSec - targetSec) > 1) {
+                                currentSec = targetSec
+                                seekNonce++
+                            }
+                            onToast("Menyelaraskan detik dengan $byName…")
+                            val readySeq = playback.seq
+                            uiScope.launch {
+                                delay(250L)
+                                applyingRemote.set(false)
+                                nobarSessionRef?.sendReady(readySeq)
+                            }
+                            return@invokeLater
+                        }
+                        if (action == "play_at") {
+                            playAtJob?.cancel()
+                            val offset = nobarSessionRef?.serverTimeOffsetMs ?: 0L
+                            val delayMs = if (playback.playAt > 0L) {
+                                (playback.playAt - (System.currentTimeMillis() + offset)).coerceIn(0L, 4000L)
+                            } else 0L
+                            applyingRemote.set(true)
+                            paused = true
+                            if (kotlin.math.abs(currentSec - targetSec) > 1) {
+                                currentSec = targetSec
+                                seekNonce++
+                            }
+                            playAtJob = uiScope.launch {
+                                delay(delayMs)
+                                paused = false
+                                onToast("Mulai serentak")
+                                delay(200L)
+                                applyingRemote.set(false)
+                            }
+                            return@invokeLater
+                        }
+                        if (action == "pause") {
+                            playAtJob?.cancel()
+                        }
+                        if (action == "change_media" && media != null && media.link.isNotBlank()) {
+                            onToast("$byName mengganti ke ${media.title.ifBlank { media.episodeTitle }}")
+                            onNobarChangeMedia(media, playback.playing, targetSec)
+                            return@invokeLater
+                        }
+                        applyingRemote.set(true)
+                        var corrected = false
+                        val nowMs = System.currentTimeMillis()
+                        val absDrift = kotlin.math.abs(currentSec - targetSec)
+                        if (action == "seek") {
+                            currentSec = targetSec
+                            seekNonce++
+                            lastAutoSeekMs = nowMs
+                            corrected = true
+                        } else if (action == "state") {
+                            // 3s threshold + 4s cooldown avoids ffmpeg restart/rebuffer loops
+                            if (absDrift > 3 && nowMs - lastAutoSeekMs >= 4000L) {
+                                currentSec = targetSec
+                                seekNonce++
+                                lastAutoSeekMs = nowMs
+                                corrected = true
+                            }
+                        } else if (absDrift > 2) {
+                            currentSec = targetSec
+                            seekNonce++
+                            lastAutoSeekMs = nowMs
+                            corrected = true
+                        }
+                        if (playback.playing) guestPausedForHostBuffer = false
+                        if (!hostIsBuffering && paused != !playback.playing) {
+                            paused = !playback.playing
+                            corrected = true
+                        }
+                        if (action == "state") {
+                            if (corrected) onToast("Sinkron ulang ke host (${formatSec(targetSec)})")
+                        } else {
+                            val verb = when (action) {
+                                "play" -> "Memutar"
+                                "pause" -> "Menjeda"
+                                "seek" -> "Geser ke ${formatSec(targetSec)}"
+                                "change_media" -> "Ganti tontonan"
+                                else -> "Sinkron"
+                            }
+                            onToast("$byName: $verb")
+                        }
+                        uiScope.launch { delay(200L); applyingRemote.set(false) }
+                    }
+                }
+                override fun onChat(message: NobarChatMessage) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        nobarChat = (nobarChat + message).takeLast(60)
+                        if (!nobarDrawerOpen && message.fromId != nobar.clientId) {
+                            nobarUnread++
+                            onToast("${message.fromName}: ${message.text.take(40)}")
+                        }
+                    }
+                }
+                override fun onReaction(emoji: String, fromId: String, fromName: String) {
+                    if (fromId == nobar.clientId) return
+                    javax.swing.SwingUtilities.invokeLater {
+                        val id = ++emojiSeq
+                        val item = DesktopFloatingEmoji(id, emoji, randomEmojiX())
+                        nobarEmojis = (nobarEmojis + item).takeLast(14)
+                        uiScope.launch {
+                            delay(2400L)
+                            nobarEmojis = nobarEmojis.filterNot { it.id == id }
+                        }
+                    }
+                }
+                override fun onModeChanged(controlMode: String, by: String) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        nobarMode = controlMode
+                        val label = if (controlMode == NobarClient.MODE_ALL) "Semua boleh kontrol" else "Host saja"
+                        onToast("$by: $label")
+                    }
+                }
+                override fun onBuffering(fromId: String, fromName: String, isHostBuf: Boolean, buffering: Boolean, bufferingNames: List<String>) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        val bufSet = bufferingNames.toSet()
+                        nobarMembers = nobarMembers.map { m ->
+                            m.copy(buffering = if (m.id == fromId) buffering else m.name in bufSet)
+                        }
+                        if (isHostBuf && fromId != nobar.clientId) {
+                            hostIsBuffering = buffering
+                            if (buffering) {
+                                if (!paused) {
+                                    guestPausedForHostBuffer = true
+                                    paused = true
+                                }
+                                onToast("$fromName (host) sedang buffering…")
+                            } else {
+                                if (guestPausedForHostBuffer) {
+                                    guestPausedForHostBuffer = false
+                                    paused = false
+                                }
+                                onToast("$fromName lanjut memutar")
+                            }
+                        } else if (buffering && fromId != nobar.clientId) {
+                            onToast("$fromName sedang buffering…")
+                        }
+                    }
+                }
+                override fun onError(message: String) {
+                    javax.swing.SwingUtilities.invokeLater { onToast(message) }
+                }
+                override fun onDisconnected(reason: String, willReconnect: Boolean) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        nobarConnected = false
+                    }
+                }
+            })
+            nobarSessionRef = session
+            session.connect()
+            onDispose {
+                session.close()
+                nobarSessionRef = null
+            }
+        }
+    }
+
+    fun emitNobarSync(action: String, isPlaying: Boolean, posSec: Int) {
+        val s = nobarSessionRef ?: return
+        if (applyingRemote.get() || !s.canControl) return
+        s.sendSync(action, isPlaying, posSec.coerceAtLeast(0) * 1000L)
+    }
+
+    // Quota-friendly adaptive heartbeat: 12s while playing, 0 messages while paused!
+    LaunchedEffect(nobar?.code, nobarIsHost, nobarConnected, stream.isDirect) {
+        if (nobar == null || !nobarIsHost || !nobarConnected || !stream.isDirect) return@LaunchedEffect
+        while (true) {
+            delay(12_000L)
+            val s = nobarSessionRef
+            if (s != null && s.isHost && s.isConnected && !paused && !applyingRemote.get()) {
+                s.sendSync("state", true, currentSec.coerceAtLeast(0) * 1000L)
+            }
+        }
+    }
+
     val activeStreamUrl = qualityVariants.getOrNull(qualityIdx.coerceIn(0, (qualityVariants.size - 1).coerceAtLeast(0)))?.url
         ?: stream.url
     val activeQualityLabel = qualityVariants.getOrNull(qualityIdx.coerceIn(0, (qualityVariants.size - 1).coerceAtLeast(0)))?.label
@@ -188,6 +451,9 @@ fun DesktopInAppPlayerOverlay(
             delay(1000L)
             if (autoNextCountdown == 1) {
                 autoNextCountdown = 0
+                if (nextEpisodeNobarMedia != null && nobarSessionRef?.canControl == true && !applyingRemote.get()) {
+                    nobarSessionRef?.sendSync("change_media", true, 0L, nextEpisodeNobarMedia)
+                }
                 onNextEpisode()
             } else {
                 autoNextCountdown -= 1
@@ -251,8 +517,8 @@ fun DesktopInAppPlayerOverlay(
                         if (frameCount % 24 == 0) currentSec += 1
                         frame = DesktopTrailerDecoder.bytesToBitmap(buf.copyOf())
                     }
-                    // Trigger 5s auto-next countdown on natural episode completion
-                    if (playedAny && !stopFlag.get() && hasNextEpisode) {
+                    // Trigger 5s auto-next countdown on natural episode completion (skip for locked guests)
+                    if (playedAny && !stopFlag.get() && hasNextEpisode && !nobarLocked) {
                         autoNextCountdown = 5
                     }
                 } catch (_: Throwable) {
@@ -498,15 +764,22 @@ fun DesktopInAppPlayerOverlay(
                     Slider(
                         value = sliderVal.coerceIn(0f, sliderMax),
                         valueRange = 0f..sliderMax,
+                        enabled = !nobarLocked,
                         onValueChange = {
+                            if (nobarLocked) return@Slider
                             scrubbingPos = it
                             osdTick++
                         },
                         onValueChangeFinished = {
+                            if (nobarLocked) {
+                                onToast("Mode Host saja — garis waktu dikunci")
+                                return@Slider
+                            }
                             if (scrubbingPos >= 0f) {
                                 currentSec = scrubbingPos.toInt()
                                 scrubbingPos = -1f
                                 seekNonce++
+                                emitNobarSync("seek", !paused, currentSec)
                             }
                         },
                         colors = SliderDefaults.colors(
@@ -520,7 +793,13 @@ fun DesktopInAppPlayerOverlay(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        IconButton(onClick = { currentSec = (currentSec - 10).coerceAtLeast(0); seekNonce++; osdTick++ }, modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)) {
+                        IconButton(
+                            onClick = {
+                                if (nobarLocked) { onToast("Mode Host saja — hanya host yang bisa kontrol"); return@IconButton }
+                                currentSec = (currentSec - 10).coerceAtLeast(0); seekNonce++; osdTick++; emitNobarSync("seek", !paused, currentSec)
+                            },
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand).alpha(if (nobarLocked) 0.45f else 1f)
+                        ) {
                             Icon(Icons.Rounded.Replay10, contentDescription = "-10s", tint = Color.White)
                         }
                         Box(
@@ -528,9 +807,14 @@ fun DesktopInAppPlayerOverlay(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .background(Color.White)
+                                .background(if (nobarLocked) Color(0x88FFFFFF) else Color.White)
                                 .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable { paused = !paused; osdTick++ }
+                                .clickable {
+                                    if (nobarLocked) { onToast("Mode Host saja — hanya host yang bisa kontrol"); return@clickable }
+                                    paused = !paused
+                                    osdTick++
+                                    emitNobarSync(if (paused) "pause" else "play", !paused, currentSec)
+                                }
                         ) {
                             Icon(
                                 imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
@@ -539,7 +823,13 @@ fun DesktopInAppPlayerOverlay(
                                 modifier = Modifier.size(26.dp)
                             )
                         }
-                        IconButton(onClick = { currentSec += 10; seekNonce++; osdTick++ }, modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)) {
+                        IconButton(
+                            onClick = {
+                                if (nobarLocked) { onToast("Mode Host saja — hanya host yang bisa kontrol"); return@IconButton }
+                                currentSec += 10; seekNonce++; osdTick++; emitNobarSync("seek", !paused, currentSec)
+                            },
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand).alpha(if (nobarLocked) 0.45f else 1f)
+                        ) {
                             Icon(Icons.Rounded.Forward10, contentDescription = "+10s", tint = Color.White)
                         }
                         Text(formatSec(currentSec), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -579,8 +869,20 @@ fun DesktopInAppPlayerOverlay(
                         }
                         if (hasNextEpisode) {
                             Button(
-                                onClick = onNextEpisode,
-                                colors = ButtonDefaults.buttonColors(backgroundColor = Color.White, contentColor = Color.Black),
+                                onClick = {
+                                    if (nobarLocked) {
+                                        onToast("Hanya host yang bisa ganti episode")
+                                        return@Button
+                                    }
+                                    if (nextEpisodeNobarMedia != null && nobarSessionRef?.canControl == true && !applyingRemote.get()) {
+                                        nobarSessionRef?.sendSync("change_media", true, 0L, nextEpisodeNobarMedia)
+                                    }
+                                    onNextEpisode()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = if (nobarLocked) Color(0x66FFFFFF) else Color.White,
+                                    contentColor = Color.Black
+                                ),
                                 shape = RoundedCornerShape(6.dp),
                                 modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                             ) {
@@ -592,6 +894,50 @@ fun DesktopInAppPlayerOverlay(
                     }
                 }
             }
+        }
+
+        // Nobar pill, side drawer, and floating emoji layer
+        if (nobar != null) {
+            DesktopNobarPlayerPanel(
+                code = nobar.code,
+                connected = nobarConnected,
+                isHost = nobarIsHost,
+                controlMode = nobarMode,
+                myClientId = nobar.clientId,
+                members = nobarMembers,
+                chat = nobarChat,
+                drawerOpen = nobarDrawerOpen,
+                unreadCount = nobarUnread,
+                floatingEmojis = nobarEmojis,
+                onToggleDrawer = {
+                    nobarDrawerOpen = !nobarDrawerOpen
+                    if (nobarDrawerOpen) nobarUnread = 0
+                },
+                onCopyCode = {
+                    DesktopNobarPrefs.copyCode(nobar.code)
+                    onToast("Kode ${nobar.code} disalin")
+                },
+                onToggleMode = {
+                    val next = if (nobarMode == NobarClient.MODE_HOST) NobarClient.MODE_ALL else NobarClient.MODE_HOST
+                    nobarSessionRef?.sendSetMode(next)
+                },
+                onSendChat = { nobarSessionRef?.sendChat(it) },
+                onSendReaction = { em ->
+                    val id = ++emojiSeq
+                    val item = DesktopFloatingEmoji(id, em, randomEmojiX())
+                    nobarEmojis = (nobarEmojis + item).takeLast(14)
+                    uiScope.launch {
+                        delay(2400L)
+                        nobarEmojis = nobarEmojis.filterNot { it.id == id }
+                    }
+                    nobarSessionRef?.sendReaction(em)
+                },
+                onLeave = {
+                    nobarSessionRef?.close()
+                    nobarSessionRef = null
+                    onLeaveNobar()
+                }
+            )
         }
     }
 }
