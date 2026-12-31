@@ -28,7 +28,7 @@ import java.net.URI
 import java.util.prefs.Preferences
 
 object DesktopUpdater {
-    const val CURRENT_VERSION = "2.1.0"
+    const val CURRENT_VERSION = "2.1.1"
     private const val REPO = "kaaelix/Nontonin"
     private const val LATEST_RELEASE_URL = "https://api.github.com/repos/$REPO/releases/latest"
     private const val PREF_DISMISSED_TAG = "dismissed_update_tag"

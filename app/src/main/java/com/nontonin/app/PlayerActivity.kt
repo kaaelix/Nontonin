@@ -413,7 +413,7 @@ class PlayerActivity : Activity() {
             if (nextEpCountdown <= 0) {
                 nextEpShowing = false
                 nextEpCard.visibility = View.GONE
-                switchEpisode(episodeIndex + 1)
+                if (!isNobarLockedForGuest()) switchEpisode(episodeIndex + 1)
                 return
             }
             val nextNo = episodeNumbers.getOrNull(episodeIndex + 1) ?: (episodeIndex + 2)
@@ -498,7 +498,40 @@ class PlayerActivity : Activity() {
         saveWatchRecord(resumePositionMs, 0L)
         registerNetworkReconnectCallback()
         initNobarIfRequested()
+        ensureNobarEpisodeQueue()
         loadActiveServer()
+    }
+
+    private fun ensureNobarEpisodeQueue() {
+        if (nobarOverlay == null || !isSeries || episodeUrls.isNotEmpty() || mediaLink.isBlank()) return
+        val reqLink = mediaLink
+        val wantSeason = seasonKey
+        val wantEp = episodeNo
+        val wantTitle = episodeTitle
+        Lk21Client.executor.execute {
+            val detail = try { Lk21Client.fetchDetail(reqLink) } catch (_: Throwable) { null } ?: return@execute
+            if (!detail.isSeries || detail.seasons.isEmpty()) return@execute
+            val eps = detail.seasons.entries.firstOrNull { (k, _) ->
+                wantSeason.isBlank() || k.contains(wantSeason, true)
+            }?.value ?: detail.seasons.values.first()
+            if (eps.isEmpty()) return@execute
+            val foundIdx = eps.indexOfFirst {
+                (wantEp > 0 && it.episodeNo == wantEp) || (wantTitle.isNotBlank() && it.title == wantTitle)
+            }
+            val targetIdx = if (foundIdx >= 0) foundIdx else 0
+            val ep = eps[targetIdx]
+            handler.post {
+                if (isFinishing || isDestroyed || mediaLink != reqLink) return@post
+                if (episodeUrls.isNotEmpty()) return@post
+                episodeUrls = eps.map { it.url }
+                episodeTitles = eps.map { it.title }
+                episodeNumbers = eps.map { it.episodeNo }
+                episodeIndex = targetIdx
+                if (episodeNo <= 0 && ep.episodeNo > 0) episodeNo = ep.episodeNo
+                if (episodeUrl.isBlank()) episodeUrl = ep.url
+                syncEpisodeButtons()
+            }
+        }
     }
 
     private fun initNobarIfRequested() {
@@ -739,7 +772,25 @@ class PlayerActivity : Activity() {
                     serverUrls = media.serverUrls
                     serverReferers = media.serverUrls.map { "" }
                     serverIndex = media.serverIndex.coerceIn(0, serverUrls.lastIndex)
+                    if (diffLink) {
+                        episodeUrls = emptyList()
+                        episodeTitles = emptyList()
+                        episodeNumbers = emptyList()
+                        episodeIndex = 0
+                        episodeUrl = ""
+                    } else if (episodeUrls.isNotEmpty()) {
+                        val matchIdx = episodeUrls.indices.firstOrNull { i ->
+                            (incomingEp > 0 && episodeNumbers.getOrNull(i) == incomingEp) ||
+                                (media.episodeTitle.isNotBlank() && episodeTitles.getOrNull(i) == media.episodeTitle)
+                        }
+                        if (matchIdx != null) {
+                            episodeIndex = matchIdx
+                            episodeUrl = episodeUrls[matchIdx]
+                        }
+                    }
                     DohNetwork.prefetchUrls(serverUrls)
+                    syncEpisodeButtons()
+                    ensureNobarEpisodeQueue()
                     loadActiveServer()
                     return
                 }
@@ -749,14 +800,19 @@ class PlayerActivity : Activity() {
                     var epTitle = media.episodeTitle
                     var epNo = incomingEp
                     var epUrl = ""
+                    var seasonEps: List<EpisodeItem> = emptyList()
+                    var targetIdx = 0
                     if (detail.isSeries && detail.seasons.isNotEmpty()) {
                         val eps = detail.seasons.entries.firstOrNull { (k, _) ->
                             media.season.isBlank() || k.contains(media.season, true)
                         }?.value ?: detail.seasons.values.first()
-                        val ep = eps.firstOrNull {
+                        seasonEps = eps
+                        val foundIdx = eps.indexOfFirst {
                             (incomingEp > 0 && it.episodeNo == incomingEp) ||
                                 (media.episodeTitle.isNotBlank() && it.title == media.episodeTitle)
-                        } ?: eps.firstOrNull()
+                        }
+                        targetIdx = if (foundIdx >= 0) foundIdx else 0
+                        val ep = eps.getOrNull(targetIdx)
                         if (ep != null) {
                             epTitle = ep.title
                             epNo = ep.episodeNo
@@ -781,12 +837,17 @@ class PlayerActivity : Activity() {
                         episodeNo = epNo
                         episodeTitle = epTitle
                         episodeUrl = epUrl
+                        episodeUrls = seasonEps.map { it.url }
+                        episodeTitles = seasonEps.map { it.title }
+                        episodeNumbers = seasonEps.map { it.episodeNo }
+                        episodeIndex = targetIdx
                         movieTitle = epTitle.ifBlank { mediaTitle }
                         serverNames = players.map { it.name }
                         serverUrls = players.map { it.embedUrl }
                         serverReferers = players.map { it.referer }
                         serverIndex = media.serverIndex.coerceIn(0, serverUrls.lastIndex)
                         DohNetwork.prefetchUrls(serverUrls)
+                        syncEpisodeButtons()
                         loadActiveServer()
                     }
                 }
@@ -2991,7 +3052,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun startNextEpisodeCountdown() {
-        if (nextEpShowing || nextEpCancelled) return
+        if (nextEpShowing || nextEpCancelled || isNobarLockedForGuest()) return
         nextEpShowing = true
         nextEpCountdown = 5
         nextEpCard.visibility = View.VISIBLE

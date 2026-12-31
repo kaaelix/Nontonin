@@ -192,6 +192,8 @@ object NobarLobbyManager {
         activity: Activity,
         media: NobarMedia,
         positionMs: Long = 0L,
+        episodes: List<EpisodeItem> = emptyList(),
+        episodeIndex: Int = 0,
         onLaunched: () -> Unit = {}
     ) {
         if (!isActive) return
@@ -210,6 +212,9 @@ object NobarLobbyManager {
             pendingChangeMedia = media to positionMs
         }
         onStateChanged?.invoke()
+        if (episodes.isNotEmpty() && media.link.isNotBlank()) {
+            PlayerActivity.stageEpisodes(media.link, episodes)
+        }
         val info = NobarRoomInfo(
             code = code,
             hostId = hostId,
@@ -220,7 +225,14 @@ object NobarLobbyManager {
             playback = NobarPlayback(playing = true, positionMs = positionMs, updatedAt = System.currentTimeMillis(), seq = 0L),
             serverTime = System.currentTimeMillis()
         )
-        NobarDialog.launchFromRoomInfo(activity, info, myName, myClientId)
+        NobarDialog.launchFromRoomInfo(
+            activity = activity,
+            info = info,
+            name = myName,
+            clientId = myClientId,
+            useStagedEpisodes = episodes.isNotEmpty(),
+            episodeIndex = episodeIndex
+        )
         mainHandler.postDelayed({ onLaunched() }, 250L)
     }
 

@@ -379,7 +379,8 @@ fun NontoninDesktopApp(
         nobar: DesktopNobarLaunch? = null,
         overrideStartSec: Int? = null,
         overrideSeasonKey: String? = null,
-        overrideEpisodeNo: Int? = null
+        overrideEpisodeNo: Int? = null,
+        broadcastNobar: Boolean = false
     ) {
         if (playingStatus) return
         playingStatus = true
@@ -423,6 +424,24 @@ fun NontoninDesktopApp(
                 val elapsed = System.currentTimeMillis() - startedAt
                 if (elapsed < 240L) delay(240L - elapsed)
                 val startSec = overrideStartSec ?: if (rec != null && (targetEp == null || rec.episodeNo == targetEp.number)) rec.positionSec else 0
+                if (broadcastNobar && nobar != null && (lobbyIsHost || lobbyMode == com.nontonin.app.NobarClient.MODE_ALL)) {
+                    val media = com.nontonin.app.NobarMedia(
+                        title = item.title,
+                        subtitle = if (targetEp != null) "Ep ${targetEp.number}" else item.year,
+                        link = item.id,
+                        poster = item.posterUrl,
+                        isSeries = sc?.isSeries == true || targetEp != null,
+                        season = seasonKey,
+                        episode = targetEp?.number?.takeIf { it > 0 }?.toString().orEmpty(),
+                        episodeTitle = targetEp?.title.orEmpty(),
+                        serverIndex = srvIdx,
+                        serverNames = serverList.map { it.label },
+                        serverUrls = serverList.map { it.embedUrl },
+                        isAnime = item.isAnime
+                    )
+                    lobbyMediaTitle = media.title
+                    lobbySessionRef?.sendSync("change_media", true, startSec * 1000L, media)
+                }
                 DesktopStateStore.recordWatch(
                     item = item,
                     seasonKey = seasonKey,
@@ -1134,8 +1153,16 @@ fun NontoninDesktopApp(
                 initialMuted = heroTrailerMuted,
                 onClose = { selectedItem = null },
                 onPlay = { srv, ep ->
-                    if (nobarGroup != null && !lobbyIsHost && lobbyMode == com.nontonin.app.NobarClient.MODE_HOST) {
-                        showToast("Mode Host saja — hanya host yang dapat memilih film")
+                    val grp = nobarGroup
+                    if (grp != null) {
+                        if (!(lobbyIsHost || lobbyMode == com.nontonin.app.NobarClient.MODE_ALL)) {
+                            showToast("Mode Host saja — hanya host yang dapat memilih film")
+                        } else {
+                            val targetItem = selectedDetail?.item ?: current
+                            val sc = selectedDetail?.scraped
+                            selectedItem = null
+                            playMedia(targetItem, srv, ep, sc, nobar = grp, broadcastNobar = true)
+                        }
                     } else {
                         playMedia(selectedDetail?.item ?: current, srv, ep, selectedDetail?.scraped)
                     }
@@ -1181,27 +1208,11 @@ fun NontoninDesktopApp(
                         return@DesktopDetailModal
                     }
                     val targetItem = selectedDetail?.item ?: current
-                    val sNames = sc?.players?.map { it.label }.orEmpty()
-                    val sUrls = sc?.players?.map { it.embedUrl }.orEmpty()
-                    val media = com.nontonin.app.NobarMedia(
-                        title = targetItem.title,
-                        subtitle = if (ep != null) "Ep ${ep.number}" else targetItem.year,
-                        link = targetItem.id,
-                        poster = targetItem.posterUrl,
-                        isSeries = sc?.isSeries == true || ep != null,
-                        season = ep?.season.orEmpty(),
-                        episode = ep?.number?.takeIf { it > 0 }?.toString().orEmpty(),
-                        episodeTitle = ep?.title.orEmpty(),
-                        serverIndex = 0,
-                        serverNames = sNames,
-                        serverUrls = sUrls
-                    )
-                    lobbyMediaTitle = media.title
-                    lobbySessionRef?.sendSync("change_media", true, 0L, media)
                     selectedItem = null
-                    playMedia(targetItem, srv, ep, sc, nobar = grp)
+                    playMedia(targetItem, srv, ep, sc, nobar = grp, broadcastNobar = true)
                 },
-                inNobarGroup = nobarGroup != null && (lobbyIsHost || lobbyMode == com.nontonin.app.NobarClient.MODE_ALL)
+                inNobarGroup = nobarGroup != null,
+                canControlNobar = lobbyIsHost || lobbyMode == com.nontonin.app.NobarClient.MODE_ALL
             )
         }
 
@@ -1284,7 +1295,8 @@ fun NontoninDesktopApp(
                 },
                 onNextEpisode = {
                     if (nextEp != null) {
-                        playMedia(pb.item, null, nextEp, selectedDetail?.scraped, nobar = pb.nobar, overrideStartSec = 0)
+                        val matchScraped = selectedDetail?.takeIf { it.item.id == pb.item.id }?.scraped
+                        playMedia(pb.item, null, nextEp, matchScraped, nobar = pb.nobar, overrideStartSec = 0)
                     }
                 },
                 onOpenExternal = { posSec ->
@@ -1326,11 +1338,12 @@ fun NontoninDesktopApp(
                                 (media.episodeTitle.isNotBlank() && it.title == media.episodeTitle)
                         }
                         if (matchEp != null) {
+                            val matchScraped = selectedDetail?.takeIf { it.item.id == pb.item.id }?.scraped
                             playMedia(
                                 pb.item,
                                 null,
                                 matchEp,
-                                selectedDetail?.scraped,
+                                matchScraped,
                                 nobar = curLaunch,
                                 overrideStartSec = targetSec
                             )
@@ -2938,7 +2951,8 @@ private fun DesktopDetailModal(
     onWatchTrailer: (trailerUrl: String, title: String) -> Unit = { _, _ -> },
     onShare: (DesktopMediaItem) -> Unit = {},
     onStartNobar: (DesktopServer?, DesktopEpisode?, DesktopScrapedDetail?) -> Unit = { _, _, _ -> },
-    inNobarGroup: Boolean = false
+    inNobarGroup: Boolean = false,
+    canControlNobar: Boolean = true
 ) {
     val item = detail.item
     val scraped = detail.scraped
@@ -3120,17 +3134,31 @@ private fun DesktopDetailModal(
 
                 Column(Modifier.padding(horizontal = 28.dp, vertical = 18.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val lockedGuest = inNobarGroup && !canControlNobar
+                        val primaryBtnLabel = when {
+                            lockedGuest -> "Menunggu Host"
+                            inNobarGroup && activeEpisodes.isNotEmpty() -> "Putar Ep ${activeEpisodes.first().number} di Grup"
+                            inNobarGroup -> "Putar di Grup"
+                            activeEpisodes.isNotEmpty() -> "Putar Ep ${activeEpisodes.first().number}"
+                            else -> "Putar"
+                        }
                         Button(
                             onClick = { onPlay(activeServer, activeEpisodes.firstOrNull()) },
-                            colors = ButtonDefaults.buttonColors(backgroundColor = Color.White, contentColor = Color.Black),
+                            enabled = !lockedGuest,
+                            colors = ButtonDefaults.buttonColors(
+                                backgroundColor = if (lockedGuest) Color(0x66FFFFFF) else Color.White,
+                                contentColor = Color.Black,
+                                disabledBackgroundColor = Color(0x44FFFFFF),
+                                disabledContentColor = Color(0xAA000000)
+                            ),
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp),
-                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                            modifier = Modifier.pointerHoverIcon(if (lockedGuest) PointerIcon.Default else PointerIcon.Hand)
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (activeEpisodes.isNotEmpty()) "Putar Ep ${activeEpisodes.first().number}" else "Putar",
+                                text = primaryBtnLabel,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -3175,7 +3203,7 @@ private fun DesktopDetailModal(
                         ) {
                             Icon(Icons.Rounded.Share, contentDescription = "Salin Link", tint = Color.White, modifier = Modifier.size(18.dp))
                         }
-                        if (!loading && scraped != null) {
+                        if (!loading && scraped != null && !inNobarGroup) {
                             Button(
                                 onClick = { onStartNobar(activeServer, activeEpisodes.firstOrNull(), scraped) },
                                 colors = ButtonDefaults.buttonColors(backgroundColor = DesktopColors.Elevated, contentColor = Color.White),
@@ -3185,7 +3213,7 @@ private fun DesktopDetailModal(
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
                                 modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                             ) {
-                                Text(if (inNobarGroup) "Putar di Grup" else "Nobar", fontWeight = FontWeight.SemiBold)
+                                Text("Nobar", fontWeight = FontWeight.SemiBold)
                             }
                         }
                         if (loading) {

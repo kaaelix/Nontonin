@@ -122,7 +122,7 @@ object NobarDialog {
     fun showHubDialog(activity: Activity, initialTab: Int = 0, pendingMedia: NobarMedia? = null, pendingPosMs: Long = 0L, onMediaLaunched: () -> Unit = {}) {
         if (NobarLobbyManager.isActive) {
             if (pendingMedia != null && NobarLobbyManager.canControl) {
-                NobarLobbyManager.selectMediaAndLaunch(activity, pendingMedia, pendingPosMs, onMediaLaunched)
+                NobarLobbyManager.selectMediaAndLaunch(activity, pendingMedia, pendingPosMs, onLaunched = onMediaLaunched)
             } else {
                 showLobbyDialog(activity)
             }
@@ -294,7 +294,7 @@ object NobarDialog {
                             initialControlMode = created.controlMode
                         )
                         if (pendingMedia != null) {
-                            NobarLobbyManager.selectMediaAndLaunch(activity, pendingMedia, pendingPosMs, onMediaLaunched)
+                            NobarLobbyManager.selectMediaAndLaunch(activity, pendingMedia, pendingPosMs, onLaunched = onMediaLaunched)
                         } else {
                             showLobbyDialog(activity)
                         }
@@ -641,7 +641,14 @@ object NobarDialog {
         browseBtn.post { browseBtn.requestFocus() }
     }
 
-    fun launchFromRoomInfo(activity: Activity, info: NobarRoomInfo, name: String, clientId: String) {
+    fun launchFromRoomInfo(
+        activity: Activity,
+        info: NobarRoomInfo,
+        name: String,
+        clientId: String,
+        useStagedEpisodes: Boolean = false,
+        episodeIndex: Int = 0
+    ) {
         val m = info.media
         val startPos = info.playback.estimatedPositionMs(info.serverTime - System.currentTimeMillis())
 
@@ -656,6 +663,10 @@ object NobarDialog {
                 putExtra("episodeNo", m.episode.toIntOrNull() ?: 0)
                 putExtra("episodeTitle", m.episodeTitle)
                 putExtra("resumePositionMs", startPos)
+                if (useStagedEpisodes) {
+                    putExtra("useStagedEpisodes", true)
+                    putExtra("episodeIndex", episodeIndex)
+                }
                 putStringArrayListExtra("serverNames", ArrayList(m.serverNames.ifEmpty { m.serverUrls.indices.map { "Server ${it + 1}" } }))
                 putStringArrayListExtra("serverUrls", ArrayList(m.serverUrls))
                 putStringArrayListExtra("serverReferers", ArrayList(m.serverUrls.map { "" }))
@@ -681,14 +692,19 @@ object NobarDialog {
             var epTitle = m.episodeTitle
             var epNo = m.episode.toIntOrNull() ?: 0
             var epUrl = ""
+            var seasonEps: List<EpisodeItem> = emptyList()
+            var targetIdx = 0
             if (detail != null) {
                 if (detail.isSeries && detail.seasons.isNotEmpty()) {
                     val eps = detail.seasons.entries.firstOrNull { (k, _) ->
                         m.season.isBlank() || k.contains(m.season, true)
                     }?.value ?: detail.seasons.values.first()
-                    val ep = eps.firstOrNull {
+                    seasonEps = eps
+                    val foundIdx = eps.indexOfFirst {
                         (epNo > 0 && it.episodeNo == epNo) || (m.episodeTitle.isNotBlank() && it.title == m.episodeTitle)
-                    } ?: eps.firstOrNull()
+                    }
+                    targetIdx = if (foundIdx >= 0) foundIdx else 0
+                    val ep = eps.getOrNull(targetIdx)
                     if (ep != null) {
                         epTitle = ep.title
                         epNo = ep.episodeNo
@@ -704,6 +720,9 @@ object NobarDialog {
                     Toast.makeText(activity, "Gagal memuat server untuk grup ini", Toast.LENGTH_LONG).show()
                     return@post
                 }
+                if (seasonEps.isNotEmpty()) {
+                    PlayerActivity.stageEpisodes(m.link, seasonEps)
+                }
                 val intent = Intent(activity, PlayerActivity::class.java).apply {
                     putExtra("title", epTitle.ifBlank { detail?.title ?: m.title })
                     putExtra("mediaLink", m.link)
@@ -715,6 +734,10 @@ object NobarDialog {
                     putExtra("episodeTitle", epTitle)
                     putExtra("episodeUrl", epUrl)
                     putExtra("resumePositionMs", startPos)
+                    if (seasonEps.isNotEmpty()) {
+                        putExtra("useStagedEpisodes", true)
+                        putExtra("episodeIndex", targetIdx)
+                    }
                     putStringArrayListExtra("serverNames", ArrayList(players.map { it.name }))
                     putStringArrayListExtra("serverUrls", ArrayList(players.map { it.embedUrl }))
                     putStringArrayListExtra("serverReferers", ArrayList(players.map { it.referer }))

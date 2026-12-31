@@ -638,7 +638,17 @@ fun DesktopInAppPlayerOverlay(
                     Text("Mulai dalam ${autoNextCountdown}d", color = DesktopColors.TextSecondary, fontSize = 11.5.sp)
                 }
                 Button(
-                    onClick = { autoNextCountdown = 0; onNextEpisode() },
+                    onClick = {
+                        autoNextCountdown = 0
+                        if (nobarLocked) {
+                            onToast("Hanya host yang bisa ganti episode")
+                            return@Button
+                        }
+                        if (nextEpisodeNobarMedia != null && nobarSessionRef?.canControl == true && !applyingRemote.get()) {
+                            nobarSessionRef?.sendSync("change_media", true, 0L, nextEpisodeNobarMedia)
+                        }
+                        onNextEpisode()
+                    },
                     colors = ButtonDefaults.buttonColors(backgroundColor = Color.White, contentColor = Color.Black),
                     shape = RoundedCornerShape(6.dp),
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)

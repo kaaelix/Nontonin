@@ -795,10 +795,20 @@ class NetflixDetailDialog(
         val hasResume = hasSavedEp || hasMoviePos
         val targetIdx = if (hasSavedEp) resumeIdx else 0
 
+        val inNobarGroup = NobarLobbyManager.isActive
         val lockedGuest = NobarLobbyManager.isLockedForGuest
+        val inGroupAndCanControl = inNobarGroup && NobarLobbyManager.canControl
         val primaryLabel = when {
             loading -> "Memuat…"
             lockedGuest -> "Menunggu Host"
+            inGroupAndCanControl && hasSavedEp -> {
+                val epNo = eps[resumeIdx].episodeNo.takeIf { it > 0 } ?: (resumeIdx + 1)
+                val sNum = cleanSeasonNum(selectedSeason)
+                val sPrefix = if (sNum.isNotBlank()) "S$sNum " else ""
+                "Lanjutkan ${sPrefix}E$epNo di Grup"
+            }
+            inGroupAndCanControl && hasMoviePos -> "Lanjutkan di Grup"
+            inGroupAndCanControl -> "Putar di Grup"
             hasSavedEp -> {
                 val epNo = eps[resumeIdx].episodeNo.takeIf { it > 0 } ?: (resumeIdx + 1)
                 val sNum = cleanSeasonNum(selectedSeason)
@@ -824,7 +834,7 @@ class NetflixDetailDialog(
         }
         ctaRow.addView(playBtn)
 
-        if (hasResume && !loading) {
+        if (hasResume && !loading && !lockedGuest) {
             ctaRow.addView(spaceW(dp(8)))
             lateinit var startOverBtn: LinearLayout
             startOverBtn = buildPillBtn("Start Over", R.drawable.ic_restart, "#22FFFFFF", "#FFFFFF", "#FFFFFF") {
@@ -864,15 +874,11 @@ class NetflixDetailDialog(
         )
         ctaRow.addView(favBtn)
 
-        if (!loading && d != null) {
+        // Show separate "Nobar" button only when NOT already inside a Nobar group.
+        // Inside a group, the primary button itself is unified ("Putar di Grup" / "Menunggu Host").
+        if (!loading && d != null && !inNobarGroup) {
             ctaRow.addView(spaceW(dp(8)))
-            val inGroupAndCanControl = NobarLobbyManager.isActive && NobarLobbyManager.canControl
-            val nobarLabel = if (inGroupAndCanControl) "Putar di Grup" else "Nobar"
-            val nobarBtn = buildPillBtn(nobarLabel, 0, "#26262B", "#FFFFFF", "#FFFFFF") {
-                if (NobarLobbyManager.isLockedForGuest) {
-                    Toast.makeText(activity, "Mode Host saja — hanya host yang dapat memilih film", Toast.LENGTH_SHORT).show()
-                    return@buildPillBtn
-                }
+            val nobarBtn = buildPillBtn("Nobar", 0, "#26262B", "#FFFFFF", "#FFFFFF") {
                 val ep = eps.getOrNull(targetIdx)
                 val media = NobarMedia(
                     title = d.title.ifBlank { item.title },
@@ -888,25 +894,20 @@ class NetflixDetailDialog(
                     serverUrls = d.players.map { it.embedUrl },
                     isAnime = item.link.contains("otakudesu", true) || item.link.contains("anime", true)
                 )
-                if (!NobarLobbyManager.isActive) {
-                    NobarDialog.showHubDialog(
-                        activity,
-                        initialTab = 0,
-                        pendingMedia = media,
-                        pendingPosMs = posMs,
-                        onMediaLaunched = {
-                            stopDetailTrailer()
-                            dialog.dismiss()
-                        }
-                    )
-                    return@buildPillBtn
-                }
-                NobarLobbyManager.selectMediaAndLaunch(activity, media, posMs) {
-                    stopDetailTrailer()
-                    dialog.dismiss()
-                }
+                NobarDialog.showHubDialog(
+                    activity,
+                    initialTab = 0,
+                    pendingMedia = media,
+                    pendingPosMs = posMs,
+                    onMediaLaunched = {
+                        stopDetailTrailer()
+                        dialog.dismiss()
+                    }
+                )
             }
             ctaRow.addView(nobarBtn)
+        }
+        if (!loading && d != null) {
             playBtn.post { playBtn.requestFocus() }
         }
     }
@@ -1729,6 +1730,43 @@ class NetflixDetailDialog(
                         (selectedSeason.isBlank() || rec.season.isBlank() || rec.season == selectedSeason))
                 )
             val resumeMs = if (!restart && sameEpisode) rec!!.positionMs else 0L
+
+            // When already inside a Nobar group (host or MODE_ALL), route Play, Resume, Start Over,
+            // AND every episode click (Ep 1, Ep 2, ...) through selectMediaAndLaunch with the
+            // resolved episode servers and full episode queue so everyone joins the exact episode.
+            if (NobarLobbyManager.isActive && nobarCode.isBlank()) {
+                if (!NobarLobbyManager.canControl) {
+                    hideCurtain()
+                    Toast.makeText(activity, "Mode Host saja — hanya host yang dapat memilih film", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                val media = NobarMedia(
+                    title = d.title.ifBlank { item.title },
+                    subtitle = if (d.isSeries && ep != null) "Ep ${ep.episodeNo}" else item.year.orEmpty(),
+                    link = item.link,
+                    poster = d.poster ?: item.thumbnail.orEmpty(),
+                    isSeries = d.isSeries,
+                    season = selectedSeason,
+                    episode = ep?.episodeNo?.takeIf { it > 0 }?.toString().orEmpty(),
+                    episodeTitle = ep?.title.orEmpty(),
+                    serverIndex = srvIdx,
+                    serverNames = players.map { it.name },
+                    serverUrls = players.map { it.embedUrl },
+                    isAnime = item.link.contains("otakudesu", true) || item.link.contains("anime", true)
+                )
+                NobarLobbyManager.selectMediaAndLaunch(
+                    activity = activity,
+                    media = media,
+                    positionMs = resumeMs,
+                    episodes = eps,
+                    episodeIndex = if (ep != null) epIdx else 0
+                ) {
+                    stopDetailTrailer()
+                    hideCurtain()
+                    dialog.dismiss()
+                }
+                return
+            }
 
             val intent = Intent(activity, PlayerActivity::class.java).apply {
                 putExtra("title", ep?.title?.takeIf { it.isNotBlank() } ?: d.title.ifBlank { item.title })
